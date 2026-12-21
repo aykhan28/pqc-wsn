@@ -45,6 +45,7 @@ The workspace is fully self-contained:
 | [`docs/LITERATURE_MATRIX.md`](docs/LITERATURE_MATRIX.md) | Comparative literature matrix and synthesis of common bottlenecks |
 | [`docs/RESEARCH_PROPOSALS.md`](docs/RESEARCH_PROPOSALS.md) | Three ranked, gap-driven research proposals |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Unified cross-layer architecture: KEM-Auth, PQ-Frag, adaptive controller, experimental matrix |
+| [`docs/RESULTS.md`](docs/RESULTS.md) | Phase 4 evaluation: 20-seed multi-hop matrix, statistics, figures, success criteria |
 
 Paper text extraction (PDFs in the git-ignored `papers/`, output to `logs/`):
 
@@ -89,13 +90,24 @@ Protocol stack (Phase 3):
 ```bash
 make -C tests run                       # native unit tests: KEM-Auth, PQ-Frag, controller
 make -C tests size-m4                   # Cortex-M4 code size of the protocol stack
-scripts/run_cooja.sh kem_auth_pqfrag csma 1   # one 3-hop Cooja run (cfg, mac, seed)
+scripts/run_cooja.sh kem_auth_pqfrag csma 1   # one 3-hop Cooja run (prebuilt firmware)
 scripts/run_phase3_smoke.sh 1           # 4 systems x {CSMA, TSCH}, 3-hop chain
 scripts/prove_kem_auth.sh               # Tamarin: KEM-Auth model, one lemma at a time
 ```
 
 Systems (`PQCW_CFG`): `baseline_sig` (ML-KEM + ML-DSA-44), `kem_auth_raw`,
 `kem_auth_pqfrag`, `full_adaptive`; MAC (`PQCW_MAC`): `csma`, `tsch` (Orchestra).
+
+Evaluation (Phase 4; raw runs go to the git-ignored `logs/runs/`):
+
+```bash
+python scripts/run_experiments.py build              # 12 firmware variants -> build/fw/
+python scripts/run_experiments.py run A --seeds 1-20 # also B (1-5) and C (1-20)
+python scripts/run_experiments.py parse A            # -> experiments/results/A_*.csv
+python scripts/analyze_results.py                    # statistics, tables.md, figures/
+```
+
+Cooja runs in parallel, each JVM inside a memory-limited `systemd-run --user --scope`.
 
 ## License
 

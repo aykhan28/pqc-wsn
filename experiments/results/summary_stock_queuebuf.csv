@@ -1,0 +1,9 @@
+system,mac,qbuf,runs,hsr
+baseline_sig,csma,stock,5,0.0
+baseline_sig,tsch,stock,5,0.0
+full_adaptive,csma,fair,5,100.0
+full_adaptive,tsch,fair,5,100.0
+kem_auth_pqfrag,csma,fair,5,100.0
+kem_auth_pqfrag,tsch,fair,5,100.0
+kem_auth_raw,csma,stock,5,0.0
+kem_auth_raw,tsch,stock,5,0.0

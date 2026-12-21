@@ -16,7 +16,10 @@
 /* Queue buffers are always set explicitly: the Cooja platform silently raises
    the stock Contiki-NG default (8, os/contiki-default-conf.h) to 64
    (arch/platform/cooja/contiki-conf.h), which no constrained device has. */
-#if !PQCW_CFG_SELECTIVE
+#if PQCW_QBUF_STOCK
+/* Experiment B: stock Contiki-NG limits for every system. */
+#define QUEUEBUF_CONF_NUM 8
+#elif !PQCW_CFG_SELECTIVE
 /* Standard 6LoWPAN baselines (a, b): a 1280-byte datagram needs ~14
    fragments. Stock QUEUEBUF_CONF_NUM = 8 drops any datagram needing more
    than 7 fragments (os/net/ipv6/sicslowpan.c); the fair configuration uses

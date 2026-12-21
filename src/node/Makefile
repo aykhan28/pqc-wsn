@@ -35,6 +35,13 @@ endif
 CFLAGS += -DPQCW_CFG_NAME=\"$(PQCW_CFG)\" -DPQCW_MAC_NAME=\"$(PQCW_MAC)\"
 CFLAGS += -DPQCW_CFG_LEVEL=$(PQCW_LEVEL) -DPQCW_CFG_K=$(PQCW_K)
 
+# PQCW_QBUF=stock: stock Contiki-NG queue/fragment buffers (8/12) for every
+# system (Experiment B); default: fair configuration (see project-conf.h).
+PQCW_QBUF ?= fair
+ifeq ($(PQCW_QBUF),stock)
+  CFLAGS += -DPQCW_QBUF_STOCK=1
+endif
+
 ifeq ($(PQCW_MAC),tsch)
   MAKE_MAC = MAKE_MAC_TSCH
   MODULES += os/services/orchestra
@@ -48,7 +55,7 @@ endif
 
 # Protocol stack sources (compiled with Contiki-NG's warning flags).
 PROJECTDIRS += $(PQCW_ROOT)/src/crypto $(PQCW_ROOT)/src/transport $(PQCW_ROOT)/src/adaptive
-PROJECT_SOURCEFILES += $(notdir $(PQCW_SRCS)) pqcw-telemetry.c
+PROJECT_SOURCEFILES += $(notdir $(PQCW_SRCS)) pqcw-telemetry.c pqcw-attack.c
 CFLAGS += $(PQCW_INCLUDES) -I$(PQCW_ROOT)/src
 
 # PQClean "clean" code needs a large stack (ML-DSA-44 sign: ~52 KB).

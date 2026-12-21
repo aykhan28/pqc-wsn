@@ -1,17 +1,27 @@
 #!/usr/bin/env python3
 """Generate a headless Cooja simulation (.csc) for the pqc-wsn node.
 
-Topology: a linear chain of N Cooja (native) motes spaced D metres apart under
-UDGM with a 50 m transmission range and a 100 m interference range, so every
-node only reaches its direct neighbours: node 1 (RPL root, KEM-Auth responder)
-... node N (initiator) gives N-1 hops.
+Topology: a linear chain of hops+1 Cooja (native) motes spaced `spacing`
+metres apart under UDGM (50 m transmission range, 100 m interference
+range), so every node only reaches its direct neighbours. Node 1 is the RPL
+root and responder, node hops+1 the initiator.
 
-The ScriptRunner test script copies every PQCW_* line to the Cooja test log
-and declares success once every node has printed PQCW_END.
+Channel: UDGM's reception success at distance d is
+    1 - (d / R_tx)^2 * (1 - SUCCESS_RATIO_RX),
+so SUCCESS_RATIO_RX is derived from the requested per-link success `link_prr`
+(e.g. 0.85 -> 0.765625 at 40 m).
 
-Usage:
-  scripts/gen_csc.py --cfg kem_auth_pqfrag --mac csma [--nodes 4] [--spacing 40]
-                     [--loss 0.0] [--timeout-s 900] -o out.csc
+The firmware is prebuilt (scripts/run_experiments.py builds one per system
+and MAC). Cooja always loads <source dir>/build/cooja/<random id>.cooja, so
+the generator writes a per-run directory with a placeholder source and a
+two-line makefile whose "build" copies the prebuilt firmware to the path
+Cooja passes in LIBNAME. Runs therefore never compile and never share files.
+
+The test script
+  * configures roles and scenarios over the serial line,
+  * requests PQCW_TM snapshots from every node when the initiator becomes
+    ready (tag r), when each handshake starts (b<seq>) and ends (e<seq>),
+  * declares success once every node has printed snapshot e<last>.
 """
 import argparse
 import os
@@ -19,6 +29,7 @@ from xml.sax.saxutils import escape
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 NODE_SRC = os.path.join(ROOT, "src", "node", "pqc-node.c")
+R_TX, R_INT = 50.0, 100.0
 
 INTERFACES = [
     "org.contikios.cooja.interfaces.Position",
@@ -40,17 +51,90 @@ INTERFACES = [
     "org.contikios.cooja.interfaces.MoteAttributes",
 ]
 
+# JavaScript (Cooja ScriptRunner). {init_cmds}/{atk_cmds}: JS string arrays.
 SCRIPT = """TIMEOUT({timeout_ms});
-var ended = {{}};
-var nended = 0;
+var N = {nodes};
+var INIT = N;
+var ATK = {atk_node};
+var initCmds = {init_cmds};
+var atkCmds = {atk_cmds};
+var booted = 0;
+var lastSeq = -1;
+var allDone = false;
+var endTags = {{}};
+var pendSeq = -1;
+var pendSid = "";
+var respSids = {{}};
+function endSnapshot(s) {{
+  if(pendSeq == s) {{
+    pendSeq = -1;
+    lastSeq = s;
+    endTags = {{}};
+    sendAll('tm e' + s);
+  }}
+}}
+var prrAt = {prr_map};
+function sendAll(cmd) {{
+  var motes = sim.getMotes();
+  for(var i = 0; i < motes.length; i++) {{
+    motes[i].getInterfaces().getSerialPort().writeString(cmd + "\\n");
+  }}
+}}
+function sendTo(nid, cmd) {{
+  sim.getMoteWithID(nid).getInterfaces().getSerialPort().writeString(cmd + "\\n");
+}}
 while(true) {{
   if(msg.indexOf('PQCW_') == 0) {{
     log.log(time + ':' + id + ':' + msg + '\\n');
   }}
-  if(msg.indexOf('PQCW_END') == 0 && !ended[id]) {{
-    ended[id] = 1;
-    nended++;
-    if(nended == {nodes}) {{
+  if(msg.indexOf('PQCW_BOOT') == 0) {{
+    booted++;
+    if(booted == N) {{
+      for(var i = 0; i < initCmds.length; i++) sendTo(INIT, initCmds[i]);
+      for(var j = 0; j < atkCmds.length; j++) sendTo(ATK, atkCmds[j]);
+    }}
+  }}
+  if(id == INIT && msg.indexOf('PQCW_READY') == 0) {{
+    sendAll('tm r');
+  }}
+  if(id == INIT && msg.indexOf('PQCW_START') == 0) {{
+    var s = msg.split('seq=')[1].split(' ')[0];
+    if(prrAt[s] !== undefined) {{
+      sim.getRadioMedium().SUCCESS_RATIO_RX = prrAt[s];
+    }}
+    sendAll('tm b' + s);
+  }}
+  /* End snapshot once the responder has finished the same session too
+     (it verifies the last message after the initiator is done), with a
+     60 s fallback; immediately if the initiator failed. */
+  if(id == 1 && msg.indexOf('PQCW_HS') == 0) {{
+    var rs = msg.split('sid=')[1].split(' ')[0];
+    respSids[rs] = 1;
+    if(pendSeq != -1 && rs == pendSid) endSnapshot(pendSeq);
+  }}
+  if(id == INIT && msg.indexOf('PQCW_HS') == 0) {{
+    var s2 = msg.split('seq=')[1].split(' ')[0];
+    pendSeq = s2;
+    pendSid = msg.split('sid=')[1].split(' ')[0];
+    if(msg.indexOf('status=OK') < 0 || respSids[pendSid]) {{
+      endSnapshot(s2);
+    }} else {{
+      GENERATE_MSG(60000, 'PQCW_FALLBACK ' + s2);
+    }}
+  }}
+  if(msg.indexOf('PQCW_FALLBACK') == 0) {{
+    endSnapshot(msg.split(' ')[1]);
+  }}
+  if(id == INIT && msg.indexOf('PQCW_DONE_ALL') == 0) {{
+    allDone = true;
+  }}
+  if(msg.indexOf('PQCW_TM') == 0 && msg.indexOf('tag=e' + lastSeq + ' ') > 0) {{
+    endTags[id] = 1;
+  }}
+  if(allDone) {{
+    var n = 0;
+    for(var k in endTags) n++;
+    if(n >= N) {{
       log.testOK();
     }}
   }}
@@ -59,16 +143,25 @@ while(true) {{
 """
 
 
-def build(args):
-    make_vars = f"PQCW_CFG={args.cfg} PQCW_MAC={args.mac} PQCW_LEVEL={args.level} PQCW_K={args.k}"
-    commands = (f"$(MAKE) TARGET=cooja clean\n"
-                f"$(MAKE) -j$(CPUS) pqc-node.cooja TARGET=cooja {make_vars}")
+def js_list(items):
+    return "[" + ", ".join('"%s"' % x.replace('"', '') for x in items) + "]"
+
+
+def rx_ratio(link_prr, spacing):
+    ratio = (spacing / R_TX) ** 2
+    if link_prr >= 1.0:
+        return 1.0
+    return max(0.0, 1.0 - (1.0 - link_prr) / ratio)
+
+
+def build(a):
+    nodes = a.hops + 1
     motes = []
-    for i in range(1, args.nodes + 1):
+    for i in range(1, nodes + 1):
         motes.append(f"""      <mote>
         <interface_config>
           org.contikios.cooja.interfaces.Position
-          <pos x="{(i - 1) * args.spacing:.1f}" y="0.0" />
+          <pos x="{(i - 1) * a.spacing:.1f}" y="0.0" />
         </interface_config>
         <interface_config>
           org.contikios.cooja.contikimote.interfaces.ContikiMoteID
@@ -76,29 +169,40 @@ def build(args):
         </interface_config>
       </mote>""")
     ifaces = "\n".join(f"      <moteinterface>{x}</moteinterface>" for x in INTERFACES)
-    script = SCRIPT.format(timeout_ms=args.timeout_s * 1000, nodes=args.nodes)
-    ratio = 1.0 - args.loss
+    init_cmds = ["init", f"stab {a.stab}"] + list(a.init_cmd or [])
+    atk_cmds = list(a.atk_cmd or [])
+    # The adversary is the forwarder next to the initiator (needs hops >= 2).
+    atk_node = nodes - 1 if atk_cmds else 0
+    prr_map = {}
+    for item in (a.prr_schedule or "").split(","):
+        if item:
+            seq, prr = item.split(":")
+            prr_map[int(seq)] = round(rx_ratio(float(prr), a.spacing), 6)
+    prr_js = "{" + ", ".join('"%d": %s' % (k, v) for k, v in sorted(prr_map.items())) + "}"
+    script = SCRIPT.format(timeout_ms=a.timeout_s * 1000, nodes=nodes, atk_node=atk_node,
+                           prr_map=prr_js,
+                           init_cmds=js_list(init_cmds), atk_cmds=js_list(atk_cmds))
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <simconf version="2022112801">
   <simulation>
-    <title>pqc-wsn {args.cfg} {args.mac} {args.nodes - 1}-hop</title>
+    <title>pqc-wsn {escape(a.title)}</title>
     <randomseed>generated</randomseed>
     <motedelay_us>1000000</motedelay_us>
     <radiomedium>
       org.contikios.cooja.radiomediums.UDGM
-      <transmitting_range>50.0</transmitting_range>
-      <interference_range>100.0</interference_range>
+      <transmitting_range>{R_TX}</transmitting_range>
+      <interference_range>{R_INT}</interference_range>
       <success_ratio_tx>1.0</success_ratio_tx>
-      <success_ratio_rx>{ratio:.3f}</success_ratio_rx>
+      <success_ratio_rx>{rx_ratio(a.link_prr, a.spacing):.6f}</success_ratio_rx>
     </radiomedium>
     <events>
       <logoutput>40000</logoutput>
     </events>
     <motetype>
       org.contikios.cooja.contikimote.ContikiMoteType
-      <description>pqc-node {args.cfg} {args.mac}</description>
-      <source>{escape(NODE_SRC)}</source>
-      <commands>{escape(commands)}</commands>
+      <description>pqc-node</description>
+      <source>{escape(os.path.join(a.run_dir, "pqc-node.c"))}</source>
+      <commands>$(MAKE) -f fw.mk</commands>
 {ifaces}
 {chr(10).join(motes)}
     </motetype>
@@ -116,20 +220,26 @@ def build(args):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--cfg", required=True,
-                   choices=["baseline_sig", "kem_auth_raw", "kem_auth_pqfrag", "full_adaptive"])
-    p.add_argument("--mac", required=True, choices=["csma", "tsch"])
-    p.add_argument("--nodes", type=int, default=4)
+    p.add_argument("--firmware", required=True, help="prebuilt pqc-node .cooja library")
+    p.add_argument("--hops", type=int, default=3)
     p.add_argument("--spacing", type=float, default=40.0)
-    p.add_argument("--loss", type=float, default=0.0, help="UDGM per-reception loss probability")
-    p.add_argument("--level", type=int, default=0, choices=[0, 1, 2],
-                   help="fixed ephemeral level for non-adaptive configs (0=512)")
-    p.add_argument("--k", type=int, default=2, help="fixed PQ-Frag block span")
-    p.add_argument("--timeout-s", type=int, default=900)
+    p.add_argument("--link-prr", type=float, default=1.0, help="per-link reception success")
+    p.add_argument("--stab", type=int, default=30, help="stabilisation delay (s)")
+    p.add_argument("--init-cmd", action="append", help="extra serial command for the initiator")
+    p.add_argument("--atk-cmd", action="append", help="serial command for the adversary node")
+    p.add_argument("--prr-schedule", help="per-link PRR from handshake seq on, e.g. 0:1.0,5:0.9")
+    p.add_argument("--timeout-s", type=int, default=1800)
+    p.add_argument("--title", default="run")
     p.add_argument("-o", "--output", required=True)
-    args = p.parse_args()
-    with open(args.output, "w", encoding="utf-8") as f:
-        f.write(build(args))
+    a = p.parse_args()
+    a.run_dir = os.path.abspath(os.path.dirname(a.output) or ".")
+    with open(os.path.join(a.run_dir, "pqc-node.c"), "w", encoding="utf-8") as f:
+        f.write("/* placeholder: firmware is prebuilt from %s */\n" % NODE_SRC)
+    with open(os.path.join(a.run_dir, "fw.mk"), "w", encoding="utf-8") as f:
+        f.write("BUILD_DIR_BOARD = build/cooja\nall:\n\tmkdir -p build/cooja && cp %s $(LIBNAME)\n"
+                % os.path.abspath(a.firmware))
+    with open(a.output, "w", encoding="utf-8") as f:
+        f.write(build(a))
 
 
 if __name__ == "__main__":

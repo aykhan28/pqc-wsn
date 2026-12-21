@@ -46,23 +46,24 @@ uint32_t pqcw_tm_energest_ms(int type) {
   return (uint32_t)(energest_type_time((energest_type_t)type) * 1000u / ENERGEST_SECOND);
 }
 
-void pqcw_tm_print(const char *phase, uint64_t crypto_cycles) {
+uint64_t pqcw_tm_energest_us(int type) {
+  return energest_type_time((energest_type_t)type) * 1000000u / ENERGEST_SECOND;
+}
+
+void pqcw_tm_print(const char *tag, uint64_t crypto_cycles) {
   energest_flush();
-  printf("PQCW_TM id=%u cfg=%s mac=%s phase=%s t_ms=%lu"
+  printf("PQCW_TM id=%u tag=%s t_ms=%lu"
          " frames_tx=%lu frames_rx=%lu bytes_tx=%lu bytes_rx=%lu mac_tx_ucast=%lu mac_tx_fail=%lu"
          " app_tx_dgrams=%lu app_tx_bytes=%lu app_rx_dgrams=%lu app_rx_bytes=%lu"
-         " e_cpu_ms=%lu e_lpm_ms=%lu e_tx_ms=%lu e_listen_ms=%lu e_crypto_ms=%lu crypto_cycles=%lu\n",
-         node_id, PQCW_CFG_NAME, PQCW_MAC_NAME, phase,
-         (unsigned long)(clock_time() * 1000u / CLOCK_SECOND),
+         " e_tx_us=%llu e_listen_us=%llu e_crypto_us=%llu crypto_cycles=%llu\n",
+         node_id, tag, (unsigned long)(clock_time() * 1000u / CLOCK_SECOND),
          (unsigned long)pqcw_tm.frames_tx, (unsigned long)pqcw_tm.frames_rx,
          (unsigned long)pqcw_tm.bytes_tx, (unsigned long)pqcw_tm.bytes_rx,
          (unsigned long)pqcw_tm.mac_tx_ucast, (unsigned long)pqcw_tm.mac_tx_fail,
          (unsigned long)pqcw_tm.app_tx_dgrams, (unsigned long)pqcw_tm.app_tx_bytes,
          (unsigned long)pqcw_tm.app_rx_dgrams, (unsigned long)pqcw_tm.app_rx_bytes,
-         (unsigned long)pqcw_tm_energest_ms(ENERGEST_TYPE_CPU),
-         (unsigned long)pqcw_tm_energest_ms(ENERGEST_TYPE_LPM),
-         (unsigned long)pqcw_tm_energest_ms(ENERGEST_TYPE_TRANSMIT),
-         (unsigned long)pqcw_tm_energest_ms(ENERGEST_TYPE_LISTEN),
-         (unsigned long)pqcw_tm_energest_ms(ENERGEST_TYPE_CRYPTO),
-         (unsigned long)crypto_cycles);
+         (unsigned long long)pqcw_tm_energest_us(ENERGEST_TYPE_TRANSMIT),
+         (unsigned long long)pqcw_tm_energest_us(ENERGEST_TYPE_LISTEN),
+         (unsigned long long)pqcw_tm_energest_us(ENERGEST_TYPE_CRYPTO),
+         (unsigned long long)crypto_cycles);
 }

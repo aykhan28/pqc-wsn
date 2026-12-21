@@ -1,0 +1,7 @@
+scenario,mac,runs,established,downgrades,downgrade_rate_pct,downgrade_ci_hi_pct,forged_rejects,tampered_m1,rejects_ignored,restarts,median_lat_ms
+atk_both,csma,20,20,0,0,16.11,40,20,40,20,2.765e+04
+atk_both,tsch,20,20,0,0,16.11,40,20,40,20,1.46e+05
+atk_reject,csma,20,20,0,0,16.11,20,0,20,0,5826
+atk_reject,tsch,20,20,0,0,16.11,20,0,20,0,1.647e+04
+atk_tamper,csma,20,20,0,0,16.11,0,20,0,20,2.81e+04
+atk_tamper,tsch,20,20,0,0,16.11,0,20,0,20,1.393e+05

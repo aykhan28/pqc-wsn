@@ -3,8 +3,8 @@
  * transmission attempts incl. retries (link-stats wrapper), application
  * counters and Energest (CPU, LPM, TX, LISTEN, calibrated CRYPTO).
  *
- * Output format (one line, key=value, parsed by scripts/parse_telemetry.py):
- *   PQCW_TM id=<n> cfg=<cfg> mac=<mac> phase=<w0|w1|w2> t_ms=<sim ms> ...
+ * Output format (one line, key=value, parsed by scripts/run_experiments.py):
+ *   PQCW_TM id=<n> tag=<snapshot tag> t_ms=<node ms> ... e_*_us=<Energest us>
  */
 #ifndef PQCW_TELEMETRY_H
 #define PQCW_TELEMETRY_H
@@ -28,8 +28,9 @@ extern pqcw_tm_counters_t pqcw_tm;
 
 void pqcw_tm_init(void);
 /* Prints one PQCW_TM line with cumulative counters. */
-void pqcw_tm_print(const char *phase, uint64_t crypto_cycles);
-/* Energest time of a type in milliseconds. */
+void pqcw_tm_print(const char *tag, uint64_t crypto_cycles);
+/* Energest time of a type in milliseconds / microseconds. */
 uint32_t pqcw_tm_energest_ms(int type);
+uint64_t pqcw_tm_energest_us(int type);
 
 #endif /* PQCW_TELEMETRY_H */
