@@ -44,6 +44,7 @@ The workspace is fully self-contained:
 |----------|---------|
 | [`docs/LITERATURE_MATRIX.md`](docs/LITERATURE_MATRIX.md) | Comparative literature matrix and synthesis of common bottlenecks |
 | [`docs/RESEARCH_PROPOSALS.md`](docs/RESEARCH_PROPOSALS.md) | Three ranked, gap-driven research proposals |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Unified cross-layer architecture: KEM-Auth, PQ-Frag, adaptive controller, experimental matrix |
 
 Paper text extraction (PDFs in the git-ignored `papers/`, output to `logs/`):
 
@@ -58,6 +59,29 @@ python scripts/extract_papers.py
 python3 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
+pip install numpy scipy pandas matplotlib pymupdf
+```
+
+Isolated toolchain (everything under `third_party/`, git-ignored; pinned commits are listed
+in `docs/ARCHITECTURE.md`, Section 5):
+
+```bash
+git clone https://github.com/contiki-ng/contiki-ng.git third_party/contiki-ng
+git -C third_party/contiki-ng submodule update --init --recursive
+git clone https://github.com/PQClean/PQClean.git third_party/pqclean
+git clone https://github.com/mupq/pqm4.git third_party/pqm4
+# Tamarin Prover 1.12.0 and Maude 3.5.1 release binaries are unpacked into
+# third_party/tamarin and third_party/maude; wrappers live in third_party/bin.
+```
+
+Smoke tests:
+
+```bash
+make -C src/crypto run          # ML-KEM-512/768/1024 + ML-DSA-44 (PQClean, host)
+make -C src/crypto size-m4      # Cortex-M4 code size of ML-KEM (arm-none-eabi-gcc)
+scripts/cooja_smoke.sh          # 2-node headless Cooja simulation (Contiki-NG)
+PATH=$PWD/third_party/bin:$PATH tamarin-prover --prove formal/smoke/kem_secrecy.spthy
+python scripts/frag_calc.py     # exact 802.15.4 frame counts of handshake messages
 ```
 
 ## License

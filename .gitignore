@@ -14,3 +14,6 @@ third_party/
 __pycache__/
 *.pyc
 .DS_Store
+
+# Local build outputs
+build/

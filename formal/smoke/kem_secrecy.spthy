@@ -1,0 +1,41 @@
+/*
+ * Toolchain smoke model (not the Pillar 1 protocol model).
+ * One-way KEM key transport: I encapsulates to R's long-term KEM public key.
+ * Verifies that Tamarin + Maude prove a basic secrecy and an
+ * executability lemma in batch mode.
+ *
+ * Run: tamarin-prover --prove formal/smoke/kem_secrecy.spthy
+ */
+theory KemSecretSmoke
+begin
+
+functions: pk/1, encaps/2, decaps/2
+equations: decaps(encaps(k, pk(sk)), sk) = k
+
+rule Register_R:
+    [ Fr(~sk) ]
+  --[ Register($R) ]->
+    [ !Ltk($R, ~sk), !Pk($R, pk(~sk)), Out(pk(~sk)) ]
+
+rule Reveal_R:
+    [ !Ltk($R, sk) ] --[ Reveal($R) ]-> [ Out(sk) ]
+
+rule I_send:
+    [ Fr(~k), !Pk($R, pkR) ]
+  --[ Secret($R, ~k) ]->
+    [ Out(encaps(~k, pkR)) ]
+
+rule R_recv:
+    [ !Ltk($R, sk), In(c) ]
+  --[ Accept($R, decaps(c, sk)) ]->
+    [ ]
+
+lemma executable:
+  exists-trace
+  "Ex R k #i #j. Secret(R, k) @ i & Accept(R, k) @ j"
+
+lemma key_secrecy:
+  "All R k #i. Secret(R, k) @ i ==>
+     not (Ex #j. K(k) @ j) | (Ex #r. Reveal(R) @ r)"
+
+end
