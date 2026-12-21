@@ -1,0 +1,16 @@
+# Local-only agent configuration
+CLAUDE.md
+.claude/
+
+# Large outputs, raw analysis text and copyrighted papers
+logs/
+papers/
+
+# Isolated environments and external dependencies
+.venv/
+third_party/
+
+# Python / OS artifacts
+__pycache__/
+*.pyc
+.DS_Store
