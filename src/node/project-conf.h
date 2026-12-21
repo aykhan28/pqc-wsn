@@ -1,0 +1,46 @@
+/* Contiki-NG configuration of the pqc-wsn node (see Makefile for PQCW_* flags). */
+#ifndef PROJECT_CONF_H_
+#define PROJECT_CONF_H_
+
+/* Energest with a calibrated CRYPTO state (docs/ARCHITECTURE.md, 2.5). */
+#define ENERGEST_CONF_ON 1
+#define ENERGEST_CONF_PLATFORM_ADDITIONS ENERGEST_TYPE_CRYPTO
+
+/* Link statistics: ETX/RSSI for the controller. */
+#define LINK_STATS_CONF_PACKET_COUNTERS 1
+
+/* Default IPv6 buffer and link MTU (1280 B); the RAW datagram size
+   (PQF_RAW_MAX_DGRAM = 1200 B UDP payload) leaves room for RPL extension
+   headers, which RPL-Lite refuses to add beyond UIP_LINK_MTU. */
+
+/* Queue buffers are always set explicitly: the Cooja platform silently raises
+   the stock Contiki-NG default (8, os/contiki-default-conf.h) to 64
+   (arch/platform/cooja/contiki-conf.h), which no constrained device has. */
+#if !PQCW_CFG_SELECTIVE
+/* Standard 6LoWPAN baselines (a, b): a 1280-byte datagram needs ~14
+   fragments. Stock QUEUEBUF_CONF_NUM = 8 drops any datagram needing more
+   than 7 fragments (os/net/ipv6/sicslowpan.c); the fair configuration uses
+   24 queue buffers and 32 reassembly fragment buffers. */
+#define QUEUEBUF_CONF_NUM 24
+#define SICSLOWPAN_CONF_FRAGMENT_BUFFERS 32
+#else
+/* PQ-Frag (c, d): k <= 4 frames per datagram fit the stock 8 queue buffers. */
+#define QUEUEBUF_CONF_NUM 8
+#endif
+
+#if PQCW_TSCH
+/* Orchestra (BUILD_WITH_ORCHESTRA) disables the 6TiSCH minimal schedule and
+   installs its own callbacks; default rules: EB per time source,
+   unicast per neighbor (RPL non-storing), default common. */
+#define TSCH_CONF_AUTOSTART 0
+#define IEEE802154_CONF_PANID 0x81a5
+#endif
+
+#define LOG_CONF_LEVEL_RPL LOG_LEVEL_WARN
+#define LOG_CONF_LEVEL_IPV6 LOG_LEVEL_WARN
+#define LOG_CONF_LEVEL_6LOWPAN LOG_LEVEL_WARN
+#define LOG_CONF_LEVEL_MAC LOG_LEVEL_WARN
+#define LOG_CONF_LEVEL_FRAMER LOG_LEVEL_WARN
+#define LOG_CONF_LEVEL_TCPIP LOG_LEVEL_WARN
+
+#endif /* PROJECT_CONF_H_ */

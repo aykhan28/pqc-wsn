@@ -1,0 +1,325 @@
+/*
+ * KEM-Auth (KEMTLS-WSN) with adaptive downgrade protection.
+ * Symbolic model of docs/ARCHITECTURE.md, Sections 1 and 3.3.
+ *
+ *   M1  I -> R : 'm1', I, R, Le, offer, epoch, sid, nI, pk(eph), encaps(ks, pkR)
+ *   M2  R -> I : 'm2', sid, nR, encaps(ke, pk(eph)), encaps(ki, pkI), tagR
+ *   M3  I -> R : 'm3', sid, tagI
+ *   REJ (unauthenticated, attacker-forgeable): 'rej', sid, min_level
+ *
+ * Security levels are natural numbers ordered by '<<' (builtin
+ * natural-numbers): ML-KEM-512 = %1, ML-KEM-768 = %1 %+ %1, ML-KEM-1024 =
+ * %1 %+ %1 %+ %1. The model admits any positive level, so the results hold
+ * for every totally ordered set of levels; the native order avoids the
+ * case splits of an enumerated order relation.
+ *
+ * The ML-KEM is idealized as an IND-CCA KEM: decaps(encaps(k, pk(sk)), sk) = k
+ * and no other equation; the adversary decapsulates with this equation.
+ * Honest parties decapsulate by pattern matching on well-formed ciphertexts
+ * encaps(k, pk(sk)). Under implicit rejection a malformed ciphertext yields
+ * a pseudorandom key that nobody without sk can compute, so the session
+ * cannot complete; since the adversary can always produce well-formed
+ * ciphertexts of keys of its own choice, excluding malformed ones removes no
+ * attack on the stated properties, while it removes the decaps variants from
+ * the honest rules.
+ *
+ * A policy (epoch, floor) is published once per epoch by the trusted base
+ * station; its digest is part of the key-derivation context.
+ *
+ * Adversary: Dolev-Yao network, long-term key reveal (node capture),
+ * ephemeral key reveal before erasure, session key reveal, forged REJ.
+ *
+ * Run: scripts/prove_kem_auth.sh   (one lemma at a time, memory-limited)
+ */
+theory KemAuthWSN
+begin
+
+builtins: hashing, natural-numbers
+functions: pk/1, encaps/2, decaps/2, kdf/2, hk/1, mac/2
+equations: decaps(encaps(k, pk(sk)), sk) = k
+
+/* ---------------------------------------------------------------- */
+/* Level order and generic restrictions                              */
+/* ---------------------------------------------------------------- */
+
+restriction Equality:
+  "All x y #i. Eq(x, y) @ i ==> x = y"
+
+/* a >= b */
+restriction GeLevel:
+  "All %a %b #i. GeLevel(%a, %b) @ i ==> not (%a << %b)"
+
+/* a > b */
+restriction GtLevel:
+  "All %a %b #i. GtLevel(%a, %b) @ i ==> %b << %a"
+
+restriction DistinctPeers:
+  "All a b #i. Peers(a, b) @ i ==> not (a = b)"
+
+restriction OneKeyPerAgent:
+  "All a #i #j. Register(a) @ i & Register(a) @ j ==> #i = #j"
+
+restriction OnePolicyPerEpoch:
+  "All e %f %g #i #j. PolicyFloor(e, %f) @ i & PolicyFloor(e, %g) @ j ==> #i = #j"
+
+/* ---------------------------------------------------------------- */
+/* Provisioning, policy and compromise                               */
+/* ---------------------------------------------------------------- */
+
+rule Register_static_KEM_key:
+    [ Fr(~sk) ]
+  --[ Register($A), LtkGen($A, ~sk) ]->
+    [ !Ltk($A, ~sk), !Pk($A, pk(~sk)), Out(pk(~sk)) ]
+
+/* The trusted base station publishes one floor per epoch. The floor is a
+   free choice of the scenario (taken from the network), not of the
+   adversary at run time: OnePolicyPerEpoch fixes it per epoch. */
+rule Publish_policy:
+    [ In(%fl) ]
+  --[ PolicyFloor($e, %fl) ]->
+    [ !Policy($e, %fl) ]
+
+rule Reveal_ltk:
+    [ !Ltk(A, sk) ] --[ RevealLtk(A) ]-> [ Out(sk) ]
+
+/* Ephemeral keys can be revealed only until the initiator erases them. */
+rule Reveal_eph:
+    [ EphKey(eph) ] --[ RevealEph(eph) ]-> [ Out(eph) ]
+
+rule Reveal_session_key:
+    [ !SessKey(k) ] --[ RevealSess(k) ]-> [ Out(k) ]
+
+/* ---------------------------------------------------------------- */
+/* Initiator                                                         */
+/* ---------------------------------------------------------------- */
+
+/* The level Le and the offer are chosen by the adaptive controller; they
+   are taken from the network to let the adversary choose them freely,
+   subject to the local floor check Le >= floor. */
+rule I_send_M1:
+  let m1 = <'m1', $I, $R, %Le, off, e, ~sid, ~nI, pk(~eph), encaps(~ks, pkR)>
+  in
+    [ !Ltk($I, skI), !Pk($R, pkR), !Policy(e, %fl),
+      Fr(~eph), Fr(~ks), Fr(~nI), Fr(~sid), In(<%Le, off>) ]
+  --[ Peers($I, $R), GeLevel(%Le, %fl), ProposeI($I, $R, %Le, off, e, ~sid),
+      EphGen(~eph), KsGen($R, ~ks) ]->
+    [ StI('c0', $I, $R, skI, pkR, e, %fl, %Le, %Le, off, ~sid, ~nI, ~ks, ~eph, m1),
+      EphKey(~eph), Out(m1) ]
+
+/* An unauthenticated reject is honoured only if it RAISES the level
+   (min_level > current). The implementation offers three levels, so at
+   most two raises exist; the model allows two as well. */
+rule I_reject_c0:
+  let m1n = <'m1', I, R, %minL, off, e, sid, ~nI2, pk(~eph2), encaps(~ks2, pkR)>
+  in
+    [ StI('c0', I, R, skI, pkR, e, %fl, %Le0, %cur, off, sid, nI, ks, eph, m1),
+      EphKey(eph), In(<'rej', sid, %minL>), Fr(~eph2), Fr(~ks2), Fr(~nI2) ]
+  --[ GtLevel(%minL, %cur), ProposeI(I, R, %minL, off, e, sid),
+      EphGen(~eph2), KsGen(R, ~ks2) ]->
+    [ StI('c1', I, R, skI, pkR, e, %fl, %Le0, %minL, off, sid, ~nI2, ~ks2, ~eph2, m1n),
+      EphKey(~eph2), Out(m1n) ]
+
+rule I_reject_c1:
+  let m1n = <'m1', I, R, %minL, off, e, sid, ~nI2, pk(~eph2), encaps(~ks2, pkR)>
+  in
+    [ StI('c1', I, R, skI, pkR, e, %fl, %Le0, %cur, off, sid, nI, ks, eph, m1),
+      EphKey(eph), In(<'rej', sid, %minL>), Fr(~eph2), Fr(~ks2), Fr(~nI2) ]
+  --[ GtLevel(%minL, %cur), ProposeI(I, R, %minL, off, e, sid),
+      EphGen(~eph2), KsGen(R, ~ks2) ]->
+    [ StI('c2', I, R, skI, pkR, e, %fl, %Le0, %minL, off, sid, ~nI2, ~ks2, ~eph2, m1n),
+      EphKey(~eph2), Out(m1n) ]
+
+rule I_recv_M2_send_M3:
+  let m2b  = <'m2', sid, nR, encaps(ke, pk(eph)), encaps(ki, pk(skI))>
+      ctx  = <'KAW1', %cur, e, I, R, h(pk(skI)), h(pkR), h(<e, %fl>)>
+      prk  = kdf(<nI, nR>, <ks, ke, ki>)
+      th2  = h(<m1, m2b>)
+      th3  = h(<m1, m2b, tagR>)
+      kcR  = hk(<'confR', prk, ctx, th2>)
+      kcI  = hk(<'confI', prk, ctx, th3>)
+      sk   = hk(<'sess', prk, ctx, th3>)
+  in
+    [ StI(c, I, R, skI, pkR, e, %fl, %Le0, %cur, off, sid, nI, ks, eph, m1),
+      EphKey(eph), In(<m2b, tagR>) ]
+  --[ Eq(tagR, mac(kcR, th2)),
+      AcceptConfR(I, R, kcR),
+      UseKs(R, ks),
+      UsePrkI(R, prk),
+      RunningI(I, R, <%cur, off, e, sid, sk>),
+      CommitI(I, R, <%cur, off, e, sid, sk>),
+      Secret(I, R, sk),
+      SecretI(I, R, sk, eph),
+      SendConfI(kcI),
+      LevelsI(I, %Le0, %cur) ]->
+    [ Out(<'m3', sid, mac(kcI, th3)>), !SessKey(sk) ]
+
+/* ---------------------------------------------------------------- */
+/* Responder                                                         */
+/* ---------------------------------------------------------------- */
+
+rule R_recv_M1_send_M2:
+  let m1   = <'m1', I, R, %Le, off, e, sid, nI, pkE, encaps(ks, pk(skR))>
+      cte  = encaps(~ke, pkE)
+      ctI  = encaps(~ki, pkI)
+      m2b  = <'m2', sid, ~nR, cte, ctI>
+      ctx  = <'KAW1', %Le, e, I, R, h(pkI), h(pk(skR)), h(<e, %fl>)>
+      prk  = kdf(<nI, ~nR>, <ks, ~ke, ~ki>)
+      th2  = h(<m1, m2b>)
+      kcR  = hk(<'confR', prk, ctx, th2>)
+      tagR = mac(kcR, th2)
+      th3  = h(<m1, m2b, tagR>)
+      kcI  = hk(<'confI', prk, ctx, th3>)
+      sk   = hk(<'sess', prk, ctx, th3>)
+  in
+    [ !Ltk(R, skR), !Pk(I, pkI), !Policy(e, %fl), In(m1),
+      Fr(~ke), Fr(~ki), Fr(~nR) ]
+  --[ Peers(I, R), GeLevel(%Le, %fl), KiGen(I, ~ki), SendConfR(kcR),
+      RunningR(R, I, <%Le, off, e, sid, sk>) ]->
+    [ StR(R, I, %Le, off, e, sid, sk, kcI, th3, pkE), Out(<m2b, tagR>) ]
+
+rule R_recv_M3:
+    [ StR(R, I, %Le, off, e, sid, sk, kcI, th3, pkE), In(<'m3', sid, tagI>) ]
+  --[ Eq(tagI, mac(kcI, th3)),
+      AcceptConfI(R, I, kcI),
+      CommitR(R, I, <%Le, off, e, sid, sk>),
+      Secret(R, I, sk),
+      SecretR(R, I, sk, pkE) ]->
+    [ !SessKey(sk) ]
+
+/* ---------------------------------------------------------------- */
+/* Helper lemmas (proved first, reused by the main lemmas): a secret */
+/* generated by, or encapsulated to, an honest party becomes known   */
+/* to the adversary only after the corresponding key was revealed.   */
+/* ---------------------------------------------------------------- */
+
+lemma ltk_secret [reuse]:
+  "All A x #i #j. LtkGen(A, x) @ i & K(x) @ j ==>
+       Ex #r. RevealLtk(A) @ r & r < j"
+
+lemma eph_secret [reuse]:
+  "All x #i #j. EphGen(x) @ i & K(x) @ j ==>
+       Ex #r. RevealEph(x) @ r & r < j"
+
+lemma ks_secret [reuse]:
+  "All R x #i #j. KsGen(R, x) @ i & K(x) @ j ==>
+       Ex #r. RevealLtk(R) @ r & r < j"
+
+lemma ki_secret [reuse]:
+  "All I x #i #j. KiGen(I, x) @ i & K(x) @ j ==>
+       Ex #r. RevealLtk(I) @ r & r < j"
+
+/* The same, stated at the point where the initiator uses ks: puts the
+   fact into the accepting rule, so the search need not first resolve the
+   initiator's state chain. */
+lemma ks_used_secret [reuse]:
+  "All R x #i #j. UseKs(R, x) @ i & K(x) @ j ==>
+       Ex #r. RevealLtk(R) @ r & r < j"
+
+/* The initiator's PRK depends on ks and therefore stays secret until R's
+   long-term key is revealed. */
+lemma prkI_secret [reuse]:
+  "All R x #i #j. UsePrkI(R, x) @ i & K(x) @ j ==>
+       Ex #r. RevealLtk(R) @ r & r < j"
+
+/* The initiator's key-confirmation key accepted by R was computed by an
+   honest initiator, unless I's long-term key was revealed earlier (the
+   confirmation key depends on ki, which is encapsulated to pk_I). */
+lemma confI_origin [reuse]:
+  "All R I kc #i. AcceptConfI(R, I, kc) @ i ==>
+       (Ex #j. SendConfI(kc) @ j & j < i)
+     | (Ex #r. RevealLtk(I) @ r & r < i)"
+
+/* Symmetrically, the responder's key-confirmation key accepted by I was
+   computed by an honest responder, unless R's long-term key was revealed
+   earlier (it depends on ks, which is encapsulated to pk_R). */
+lemma confR_origin [reuse, heuristic=O "kem_auth_oracle.py"]:
+  "All I R kc #i. AcceptConfR(I, R, kc) @ i ==>
+       (Ex #j. SendConfR(kc) @ j & j < i)
+     | (Ex #r. RevealLtk(R) @ r & r < i)"
+
+/* ---------------------------------------------------------------- */
+/* Main lemmas                                                       */
+/* ---------------------------------------------------------------- */
+
+lemma executable:
+  exists-trace
+  "Ex I R t #i #j.
+       CommitI(I, R, t) @ i & CommitR(R, I, t) @ j & i < j
+     & not (Ex A #r. RevealLtk(A) @ r)
+     & not (Ex x #r. RevealEph(x) @ r)
+     & not (Ex k #r. RevealSess(k) @ r)"
+
+/* Session-key secrecy for both roles, assuming neither long-term key is
+   ever revealed and the session key itself is not revealed. */
+lemma secrecy:
+  "All A B k #i. Secret(A, B, k) @ i ==>
+       not (Ex #j. K(k) @ j)
+     | (Ex #r. RevealLtk(A) @ r)
+     | (Ex #r. RevealLtk(B) @ r)
+     | (Ex #r. RevealSess(k) @ r)"
+
+/* Perfect forward secrecy, per role: both long-term keys may be revealed
+   after the session is accepted. Only an earlier reveal of the peer's key,
+   a reveal of the session's ephemeral key before its erasure, or a reveal
+   of the session key itself breaks it. */
+lemma pfs_I:
+  "All I R k x #i. SecretI(I, R, k, x) @ i ==>
+       not (Ex #j. K(k) @ j)
+     | (Ex #r. RevealLtk(R) @ r & r < i)
+     | (Ex #r. RevealEph(x) @ r)
+     | (Ex #r. RevealSess(k) @ r)"
+
+lemma pfs_R:
+  "All R I k pkE #i. SecretR(R, I, k, pkE) @ i ==>
+       not (Ex #j. K(k) @ j)
+     | (Ex #r. RevealLtk(I) @ r & r < i)
+     | (Ex x #r. pkE = pk(x) & RevealEph(x) @ r)
+     | (Ex #r. RevealSess(k) @ r)"
+
+/* I authenticates R: injective agreement on level, offer, epoch, sid, key. */
+lemma auth_R_to_I:
+  "All I R t #i. CommitI(I, R, t) @ i ==>
+       ( (Ex #j. RunningR(R, I, t) @ j & j < i)
+       & not (Ex I2 R2 #i2. CommitI(I2, R2, t) @ i2 & not (#i2 = #i)) )
+     | (Ex #r. RevealLtk(R) @ r)
+     | (Ex #r. RevealLtk(I) @ r)"
+
+/* R authenticates I: injective agreement on level, offer, epoch, sid, key,
+   stated as its two conjuncts (agreement and injectivity), which together
+   are equivalent to the injective-agreement formula of auth_R_to_I. */
+lemma auth_I_to_R:
+  "All I R t #i. CommitR(R, I, t) @ i ==>
+       (Ex #j. RunningI(I, R, t) @ j & j < i)
+     | (Ex #r. RevealLtk(R) @ r)
+     | (Ex #r. RevealLtk(I) @ r)"
+
+lemma auth_I_to_R_inj:
+  "All I R I2 R2 t #i #i2. CommitR(R, I, t) @ i & CommitR(R2, I2, t) @ i2 ==>
+       #i = #i2"
+
+/* Key-compromise impersonation resistance, per role: knowing one's OWN
+   long-term key (at any time) does not let the adversary impersonate the
+   peer to that party; only an earlier reveal of the peer's key does. */
+lemma kci_I:
+  "All I R t #i. CommitI(I, R, t) @ i ==>
+       (Ex #j. RunningR(R, I, t) @ j) | (Ex #r. RevealLtk(R) @ r & r < i)"
+
+lemma kci_R:
+  "All I R t #i. CommitR(R, I, t) @ i ==>
+       (Ex #j. RunningI(I, R, t) @ j) | (Ex #r. RevealLtk(I) @ r & r < i)"
+
+/* Downgrade resistance: a responder accepts only the exact level and offer
+   the initiator proposed under that epoch, and that level is never below
+   the epoch's floor. */
+lemma downgrade:
+  "All R I %Le off e sid k #i. CommitR(R, I, <%Le, off, e, sid, k>) @ i ==>
+       ( (Ex #j. ProposeI(I, R, %Le, off, e, sid) @ j)
+         | (Ex #r. RevealLtk(I) @ r & r < i) )
+     & (Ex %fl #p. PolicyFloor(e, %fl) @ p & not (%Le << %fl))"
+
+/* Forged rejects can never lower the initiator's level below its first
+   proposal (holds unconditionally, no compromise exceptions). */
+lemma no_reject_downgrade:
+  "All I %Le0 %Le #i. LevelsI(I, %Le0, %Le) @ i ==> not (%Le << %Le0)"
+
+end

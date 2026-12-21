@@ -17,3 +17,4 @@ __pycache__/
 
 # Local build outputs
 build/
+src/node/pqclean-build/

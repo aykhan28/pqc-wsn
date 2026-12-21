@@ -84,6 +84,19 @@ PATH=$PWD/third_party/bin:$PATH tamarin-prover --prove formal/smoke/kem_secrecy.
 python scripts/frag_calc.py     # exact 802.15.4 frame counts of handshake messages
 ```
 
+Protocol stack (Phase 3):
+
+```bash
+make -C tests run                       # native unit tests: KEM-Auth, PQ-Frag, controller
+make -C tests size-m4                   # Cortex-M4 code size of the protocol stack
+scripts/run_cooja.sh kem_auth_pqfrag csma 1   # one 3-hop Cooja run (cfg, mac, seed)
+scripts/run_phase3_smoke.sh 1           # 4 systems x {CSMA, TSCH}, 3-hop chain
+scripts/prove_kem_auth.sh               # Tamarin: KEM-Auth model, one lemma at a time
+```
+
+Systems (`PQCW_CFG`): `baseline_sig` (ML-KEM + ML-DSA-44), `kem_auth_raw`,
+`kem_auth_pqfrag`, `full_adaptive`; MAC (`PQCW_MAC`): `csma`, `tsch` (Orchestra).
+
 ## License
 
 To be determined.

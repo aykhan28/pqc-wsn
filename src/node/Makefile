@@ -1,0 +1,81 @@
+# Contiki-NG node application for the four experimental systems
+# (docs/ARCHITECTURE.md, Section 4.1):
+#
+#   PQCW_CFG = baseline_sig     ML-KEM + ML-DSA-44, standard 6LoWPAN (RAW), QUEUEBUF 24
+#              kem_auth_raw     KEM-Auth,           standard 6LoWPAN (RAW), QUEUEBUF 24
+#              kem_auth_pqfrag  KEM-Auth + PQ-Frag (fixed k),               QUEUEBUF 8
+#              full_adaptive    KEM-Auth + PQ-Frag + adaptive controller,   QUEUEBUF 8
+#   PQCW_MAC = csma | tsch (TSCH with Orchestra, RPL-Lite non-storing rule)
+#
+#   make TARGET=cooja pqc-node.cooja PQCW_CFG=kem_auth_pqfrag PQCW_MAC=csma
+
+CONTIKI_PROJECT = pqc-node
+all: $(CONTIKI_PROJECT)
+
+PQCW_ROOT := $(abspath ../..)
+CONTIKI = $(PQCW_ROOT)/third_party/contiki-ng
+include $(PQCW_ROOT)/src/pqcw.mk
+
+PQCW_CFG ?= kem_auth_pqfrag
+PQCW_MAC ?= csma
+PQCW_LEVEL ?= 0
+PQCW_K ?= 2
+
+ifeq ($(PQCW_CFG),baseline_sig)
+  CFLAGS += -DPQCW_CFG_PROTO=1 -DPQCW_CFG_SELECTIVE=0 -DPQCW_CFG_ADAPTIVE=0
+else ifeq ($(PQCW_CFG),kem_auth_raw)
+  CFLAGS += -DPQCW_CFG_PROTO=0 -DPQCW_CFG_SELECTIVE=0 -DPQCW_CFG_ADAPTIVE=0
+else ifeq ($(PQCW_CFG),kem_auth_pqfrag)
+  CFLAGS += -DPQCW_CFG_PROTO=0 -DPQCW_CFG_SELECTIVE=1 -DPQCW_CFG_ADAPTIVE=0
+else ifeq ($(PQCW_CFG),full_adaptive)
+  CFLAGS += -DPQCW_CFG_PROTO=0 -DPQCW_CFG_SELECTIVE=1 -DPQCW_CFG_ADAPTIVE=1
+else
+  $(error Unknown PQCW_CFG '$(PQCW_CFG)')
+endif
+CFLAGS += -DPQCW_CFG_NAME=\"$(PQCW_CFG)\" -DPQCW_MAC_NAME=\"$(PQCW_MAC)\"
+CFLAGS += -DPQCW_CFG_LEVEL=$(PQCW_LEVEL) -DPQCW_CFG_K=$(PQCW_K)
+
+ifeq ($(PQCW_MAC),tsch)
+  MAKE_MAC = MAKE_MAC_TSCH
+  MODULES += os/services/orchestra
+  CFLAGS += -DPQCW_TSCH=1
+else ifeq ($(PQCW_MAC),csma)
+  MAKE_MAC = MAKE_MAC_CSMA
+  CFLAGS += -DPQCW_TSCH=0
+else
+  $(error Unknown PQCW_MAC '$(PQCW_MAC)')
+endif
+
+# Protocol stack sources (compiled with Contiki-NG's warning flags).
+PROJECTDIRS += $(PQCW_ROOT)/src/crypto $(PQCW_ROOT)/src/transport $(PQCW_ROOT)/src/adaptive
+PROJECT_SOURCEFILES += $(notdir $(PQCW_SRCS)) pqcw-telemetry.c
+CFLAGS += $(PQCW_INCLUDES) -I$(PQCW_ROOT)/src
+
+# PQClean "clean" code needs a large stack (ML-DSA-44 sign: ~52 KB).
+CFLAGS += -DCOOJA_MTARCH_STACKSIZE=131072
+
+# Unicast MAC transmission counting (incl. retries).
+LDFLAGS += -Wl,--wrap,link_stats_packet_sent
+
+# PQClean as one position-independent archive, built once outside build/
+# (Cooja cleans build/ before each simulation).
+PQCLEAN_BUILD := $(PQCW_ROOT)/src/node/pqclean-build
+PQCLEAN_LIB := $(PQCLEAN_BUILD)/libpqclean.a
+PROJECT_LIBRARIES += $(PQCLEAN_LIB)
+
+$(PQCLEAN_LIB):
+	@mkdir -p $(PQCLEAN_BUILD)
+	@for s in $(PQCLEAN_SCHEMES); do \
+	  d=$(PQCLEAN_DIR)/$$s/clean; n=$$(basename $$s | tr '-' '_'); \
+	  for f in $$d/*.c; do \
+	    gcc -O2 -fPIC -std=c99 -I$(PQCLEAN_DIR)/common -I$$d -c $$f \
+	      -o $(PQCLEAN_BUILD)/$${n}_$$(basename $$f .c).o || exit 1; \
+	  done; \
+	done
+	@for f in $(PQCLEAN_COMMON_SRCS); do \
+	  gcc -O2 -fPIC -std=c99 -I$(PQCLEAN_DIR)/common -c $$f \
+	    -o $(PQCLEAN_BUILD)/common_$$(basename $$f .c).o || exit 1; \
+	done
+	ar rcs $@ $(PQCLEAN_BUILD)/*.o
+
+include $(CONTIKI)/Makefile.include
