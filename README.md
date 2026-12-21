@@ -38,6 +38,20 @@ The workspace is fully self-contained:
 - Large raw outputs are kept out of version control; only scripts, configurations and
   processed results needed for reproducibility are committed.
 
+## Documentation
+
+| Document | Content |
+|----------|---------|
+| [`docs/LITERATURE_MATRIX.md`](docs/LITERATURE_MATRIX.md) | Comparative literature matrix and synthesis of common bottlenecks |
+| [`docs/RESEARCH_PROPOSALS.md`](docs/RESEARCH_PROPOSALS.md) | Three ranked, gap-driven research proposals |
+
+Paper text extraction (PDFs in the git-ignored `papers/`, output to `logs/`):
+
+```bash
+pip install pymupdf
+python scripts/extract_papers.py
+```
+
 ## Getting Started
 
 ```bash
