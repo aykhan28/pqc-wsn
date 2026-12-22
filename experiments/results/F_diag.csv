@@ -1,0 +1,10 @@
+run,phase,duration_s,bg_sent,bg_lost,bg_lost_noroute_src,no_route_drop,no_route_nodes,parent_switch,rank_update,dis_rx,no_parent,local_repair,leave_dag,global_repair,mac_tx_ok,mac_tx_collision,mac_tx_noack,mac_noack_pct,mac_tx_per_frame,link_metric_over_max,frag_tx,qbuf_short,frag_tx_error,reass_drop,srh_fail,tsch_queue_full,tsch_leave
+stagger_full_adaptive_csma_s1,warm,180.0,228,0,0,0,0,0,0,0,0,0,0,0,712,0,0,0.0,1.19,0,0,0,0,0,0,0,0
+stagger_full_adaptive_csma_s1,storm,607.1,769,432,207,853,12,2553,520,393,307,13,2,0,21597,0,187,0.9,1.77,295,7042,339,11,188,0,0,0
+stagger_full_adaptive_csma_s1,cool,180.0,228,61,61,61,10,10,0,108,0,0,9,0,560,0,0,0.0,1.18,2,0,0,0,0,0,0,0
+storm_kem_auth_pqfrag_csma_s1,warm,180.0,228,0,0,0,0,0,0,0,0,0,0,0,712,0,0,0.0,1.19,0,0,0,0,0,0,0,0
+storm_kem_auth_pqfrag_csma_s1,storm,314.3,397,237,165,858,12,1251,321,280,198,13,0,0,10323,0,120,1.1,1.58,299,2960,239,15,84,0,0,0
+storm_kem_auth_pqfrag_csma_s1,cool,180.0,228,40,40,40,12,15,8,80,0,0,5,0,905,0,0,0.0,1.21,1,0,0,0,0,0,0,0
+storm_kem_auth_pqfrag_tsch_s1,warm,300.0,380,1,0,0,0,5,0,0,0,0,0,0,1360,0,1,0.1,1.42,2,0,0,0,0,0,0,0
+storm_kem_auth_pqfrag_tsch_s1,storm,1029.2,1303,802,465,1009,15,219,42,489,98,97,8,0,5062,0,28,0.6,1.51,50,1028,130,0,12,0,1122,9
+storm_kem_auth_pqfrag_tsch_s1,cool,300.0,380,241,153,153,9,34,0,171,16,16,2,0,695,0,0,0.0,1.82,3,0,0,0,0,0,574,0

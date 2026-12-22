@@ -45,7 +45,7 @@ The workspace is fully self-contained:
 | [`docs/LITERATURE_MATRIX.md`](docs/LITERATURE_MATRIX.md) | Comparative literature matrix and synthesis of common bottlenecks |
 | [`docs/RESEARCH_PROPOSALS.md`](docs/RESEARCH_PROPOSALS.md) | Three ranked, gap-driven research proposals |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Unified cross-layer architecture: KEM-Auth, PQ-Frag, adaptive controller, experimental matrix |
-| [`docs/RESULTS.md`](docs/RESULTS.md) | Phase 4 evaluation: 20-seed multi-hop matrix, statistics, figures, success criteria |
+| [`docs/RESULTS.md`](docs/RESULTS.md) | Phase 4 evaluation (20-seed multi-hop matrix, statistics, success criteria) and Phase 4.5 (5-hop root cause, loss sweep, 20-node mesh, Cortex-M4 footprint) |
 
 Paper text extraction (PDFs in the git-ignored `papers/`, output to `logs/`):
 
@@ -107,7 +107,23 @@ python scripts/run_experiments.py parse A            # -> experiments/results/A_
 python scripts/analyze_results.py                    # statistics, tables.md, figures/
 ```
 
-Cooja runs in parallel, each JVM inside a memory-limited `systemd-run --user --scope`.
+Cooja runs in parallel, each JVM inside a memory-limited `systemd-run --user --scope`
+(fallback without a user bus: per-JVM address-space limit and a `MemAvailable` watchdog).
+
+Phase 4.5 (root cause, loss sweep, mesh, Cortex-M4):
+
+```bash
+python scripts/run_experiments.py build --fwset D    # diagnosis, QUEUEBUF 32/64, 1152-B RAW
+python scripts/run_experiments.py build --fwset D2   # stock buffers, 448-B RAW
+python scripts/run_experiments.py build --fwset F    # multi-session responder (mesh)
+python scripts/run_experiments.py build --fwset Fdiag # mesh with RPL/6LoWPAN diagnosis logs
+python scripts/run_experiments.py run Ddiag --seeds 1-2   # verbose 5-hop diagnosis
+python scripts/run_experiments.py run D --seeds 1-20      # also D2 (1-5), E (1-10), F (1-10)
+python scripts/run_experiments.py parse D                 # also D2, E, Areg
+python scripts/analyze_phase45.py                          # CSVs, figures 6-8
+python scripts/diag_mesh.py                                # mesh diagnosis counters (Fdiag)
+python scripts/m4_footprint.py                             # Cortex-M4 flash / RAM / stack
+```
 
 ## License
 

@@ -9,6 +9,8 @@
 #include "net/packetbuf.h"
 #include "sys/energest.h"
 #include "sys/node-id.h"
+#include "net/ipv6/uip.h"
+#include "net/queuebuf.h"
 
 pqcw_tm_counters_t pqcw_tm;
 
@@ -66,4 +68,12 @@ void pqcw_tm_print(const char *tag, uint64_t crypto_cycles) {
          (unsigned long long)pqcw_tm_energest_us(ENERGEST_TYPE_LISTEN),
          (unsigned long long)pqcw_tm_energest_us(ENERGEST_TYPE_CRYPTO),
          (unsigned long long)crypto_cycles);
+#if PQCW_DIAG
+  printf("PQCW_DIAG id=%u tag=%s ip_recv=%lu ip_sent=%lu ip_fwd=%lu ip_drop=%lu"
+         " udp_recv=%lu udp_sent=%lu udp_drop=%lu qbuf_free=%u\n",
+         node_id, tag, (unsigned long)uip_stat.ip.recv, (unsigned long)uip_stat.ip.sent,
+         (unsigned long)uip_stat.ip.forwarded, (unsigned long)uip_stat.ip.drop,
+         (unsigned long)uip_stat.udp.recv, (unsigned long)uip_stat.udp.sent,
+         (unsigned long)uip_stat.udp.drop, (unsigned)queuebuf_numfree());
+#endif
 }

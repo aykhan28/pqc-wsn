@@ -1,0 +1,17 @@
+system,mac,hops,n,success_equal,lat_identical,frames_identical,lat_max_abs_diff_ms
+baseline_sig,csma,1,3,1,3,3,0.0
+baseline_sig,csma,3,3,1,3,3,0.0
+baseline_sig,tsch,1,3,1,3,3,0.0
+baseline_sig,tsch,3,3,1,3,3,0.0
+full_adaptive,csma,1,3,1,3,3,0.0
+full_adaptive,csma,3,3,1,3,3,0.0
+full_adaptive,tsch,1,3,1,3,3,0.0
+full_adaptive,tsch,3,3,1,3,3,0.0
+kem_auth_pqfrag,csma,1,3,1,3,3,0.0
+kem_auth_pqfrag,csma,3,3,1,3,3,0.0
+kem_auth_pqfrag,tsch,1,3,1,3,3,0.0
+kem_auth_pqfrag,tsch,3,3,1,3,3,0.0
+kem_auth_raw,csma,1,3,1,3,3,0.0
+kem_auth_raw,csma,3,3,1,3,3,0.0
+kem_auth_raw,tsch,1,3,1,3,3,0.0
+kem_auth_raw,tsch,3,3,1,3,3,0.0

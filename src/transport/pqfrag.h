@@ -33,10 +33,20 @@
 #define PQF_MAX_BLOCKS 255u
 #define PQF_BITMAP_BYTES 32u
 /* RAW datagram: UDP payload such that the IPv6 packet stays within the
-   1280-byte IPv6 minimum MTU after RPL inserts its extension headers
-   (8-byte hop-by-hop RPI upwards; source routing header downwards, up to
-   32 bytes for <= 5 hops): 1280 - 40 (IPv6) - 8 (UDP) - 32 = 1200. */
+   1280-byte IPv6 minimum MTU after RPL inserts its extension headers: the
+   8-byte hop-by-hop RPI upwards and, downwards from the non-storing root, a
+   source routing header of 8 + (hops - 1) * (16 - CmprI) bytes padded to 8.
+   The Phase 4 default of 1200 B assumed an SRH of at most 32 B, which holds
+   only up to 4 hops: at 5 hops the SRH is 40 B (CmprI = 9), the packet would
+   be 1288 B and RPL-Lite drops every full downward datagram (Phase 4.5
+   root-cause analysis, docs/RESULTS.md). PQF_CONF_RAW_MAX_DGRAM = 1152
+   (PQCW_RAW_DGRAM in src/node/Makefile) fits up to 10 hops. The default is
+   kept at 1200 B so that the Phase 4 firmware remains reproducible. */
+#ifdef PQF_CONF_RAW_MAX_DGRAM
+#define PQF_RAW_MAX_DGRAM PQF_CONF_RAW_MAX_DGRAM
+#else
 #define PQF_RAW_MAX_DGRAM 1200u
+#endif
 #define PQF_MAX_DGRAM PQF_RAW_MAX_DGRAM
 
 enum { PQF_T_DATA = 1, PQF_T_NACK = 2, PQF_T_ACK = 3 };

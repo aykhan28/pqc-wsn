@@ -1,0 +1,9 @@
+run,system,mac,seed,status_initiator,srh_ext_5hop,srh_insert_fail,qbuf_alloc_fail,qbuf_not_enough,reass_fail,reass_ctx_missing,frag_tx_error,too_large,root_udp_sent,root_ip_drop,root_qbuf_free,initiator_app_rx_dgrams,root_app_tx_bytes,initiator_app_rx_bytes,missing_dgrams,missing_bytes
+diag_baseline_sig_csma_h5_p100_s1,baseline_sig,csma,1,FAIL_DEADLINE,40,18,0,0,0,0,0,0,28,0,24,10,29202,7602,18,21600
+diag_baseline_sig_csma_h5_p100_s2,baseline_sig,csma,2,FAIL_DEADLINE,40,18,0,0,0,0,0,0,28,0,24,10,29202,7602,18,21600
+diag_baseline_sig_tsch_h5_p100_s1,baseline_sig,tsch,1,FAIL_DEADLINE,40,16,0,0,0,0,0,0,25,0,24,9,25958,6758,16,19200
+diag_baseline_sig_tsch_h5_p100_s2,baseline_sig,tsch,2,FAIL_DEADLINE,40,16,0,0,0,0,0,0,25,0,24,9,25958,6758,16,19200
+diag_kem_auth_raw_csma_h5_p100_s1,kem_auth_raw,csma,1,FAIL_DEADLINE,40,9,0,0,0,0,0,0,20,0,24,11,14286,3486,9,10800
+diag_kem_auth_raw_csma_h5_p100_s2,kem_auth_raw,csma,2,FAIL_DEADLINE,40,9,0,0,0,0,0,0,20,0,24,11,14286,3486,9,10800
+diag_kem_auth_raw_tsch_h5_p100_s1,kem_auth_raw,tsch,1,FAIL_DEADLINE,40,9,0,0,0,0,0,0,19,0,24,10,14280,3480,9,10800
+diag_kem_auth_raw_tsch_h5_p100_s2,kem_auth_raw,tsch,2,FAIL_DEADLINE,40,9,0,0,0,0,0,0,19,0,24,10,14280,3480,9,10800

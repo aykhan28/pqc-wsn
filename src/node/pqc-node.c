@@ -71,6 +71,8 @@
 #define FRAME_MS 400u
 #define GAP_MS 8000u
 #define PACE_MS_PER_FRAME 0u
+#define SLOT_LINGER_S 60u
+#define SLOT_IDLE_S 300u
 #else
 #define STAB_DEFAULT_S 15u
 #define HS_DEADLINE_S 300u
@@ -79,6 +81,8 @@
 #define FRAME_MS 25u
 #define GAP_MS 1500u
 #define PACE_MS_PER_FRAME 8u
+#define SLOT_LINGER_S 10u
+#define SLOT_IDLE_S 60u
 #endif
 
 #define MS2TICKS(ms) ((clock_time_t)(((uint32_t)(ms) * CLOCK_SECOND + 999u) / 1000u))
@@ -88,8 +92,6 @@
 /* State                                                                */
 /* ------------------------------------------------------------------ */
 static struct simple_udp_connection udp;
-static uip_ipaddr_t peer_addr;
-static int have_peer;
 static int role_initiator;
 
 static pqcw_policy_t policy;
@@ -98,18 +100,11 @@ static pqcw_rl_t rl;
 
 static uint8_t own_sk[PQCW_SIG_SK_LEN > PQCW_KEM_SK_MAX ? PQCW_SIG_SK_LEN : PQCW_KEM_SK_MAX];
 static uint8_t own_pk[PQCW_KEM_PK_MAX > PQCW_SIG_PK_LEN ? PQCW_KEM_PK_MAX : PQCW_SIG_PK_LEN];
-static uint8_t peer_pk[sizeof(own_pk)];
 static uint8_t tmp_sk[sizeof(own_sk)];
-static uint16_t peer_pk_id;
 
-static pqcw_hs_t hs;
-static uint8_t hs_out[PQCW_HS_MSG_MAX];
-static size_t hs_out_len;
 static uint8_t msg_in[PQCW_HS_MSG_MAX];
 static uint16_t msg_in_len;
 
-static pqf_tx_t tx;
-static pqf_rx_t rx;
 static uint8_t dgram[PQF_MAX_DGRAM];
 static uint8_t fbuf[64];
 static uint8_t next_msg_id = 1;
@@ -121,31 +116,67 @@ static uint16_t rekey_n = 1, rekey_gap_s = 0;
 static int fix_level = -1;
 static uint32_t batt_e0_j, batt_step_j;
 static uint8_t restarts_max;
+/* Experiment F (mesh): storm start, transport retries, background traffic. */
+static int hold_go, retry_tx;
+static uint32_t go_window_ms;
+static uint16_t bg_period_s;
+static struct etimer go_et;
+static process_event_t PQCW_EV_GO;
 
 /* Per-session accounting. */
 static uint64_t crypto_cycles;            /* cumulative */
-static uint64_t cyc0;
-static uint32_t txb0, rxb0, rounds0;
 static uint32_t tx_rounds_total, nack_tx, nack_rx, ignored_in, hs_errors;
-static uint32_t nack_tx0, nack_rx0;
-static clock_time_t t_start, t_done;
-static uint8_t hs_level, lvl0;
-static int hs_finished;
-static uint8_t rejects, restarts;
 static uint16_t seq;
 
-enum { PA_NONE = 0, PA_SEND, PA_REPORT };
-static int post_action;
 static int cpu_busy;
-static int msg_pending;
+
+enum { PA_NONE = 0, PA_SEND, PA_REPORT };
+
+/* One handshake session. The initiator uses slot 0 only; the responder
+   (RPL root) serves up to PQCW_RESP_SLOTS concurrent initiators, one slot
+   per peer address (Experiment F). With one slot the responder behaves as
+   the single-session responder of Phase 4. */
+#ifndef PQCW_RESP_SLOTS
+#define PQCW_RESP_SLOTS 1
+#endif
+typedef struct {
+  int used;
+  uip_ipaddr_t peer_addr;
+  int have_peer;
+  clock_time_t last_active;
+  clock_time_t done_at;
+  pqcw_hs_t hs;
+  /* Peer public key: the handshake keeps a pointer to it, so every
+     concurrent session needs its own copy. */
+  uint8_t peer_pk[PQCW_KEM_PK_MAX > PQCW_SIG_PK_LEN ? PQCW_KEM_PK_MAX : PQCW_SIG_PK_LEN];
+  uint16_t peer_pk_id;
+  uint8_t hs_out[PQCW_HS_MSG_MAX];
+  size_t hs_out_len;
+  pqf_tx_t tx;
+  pqf_rx_t rx;
+  struct etimer pace_et, rto_et;
+  struct ctimer gap_ct;
+  uint64_t cyc0;
+  uint32_t txb0, rxb0, rounds0, nack_tx0, nack_rx0;
+  clock_time_t t_start, t_done;
+  uint8_t hs_level, lvl0;
+  int hs_finished;
+  uint8_t rejects, restarts;
+  int post_action;
+  int msg_pending;
+} sess_t;
+static sess_t sess[PQCW_RESP_SLOTS];
+static sess_t *S = &sess[0];   /* session being processed */
+static sess_t *cpu_owner;       /* session whose crypto step occupies the CPU */
+static uint32_t slot_full_drops;
 
 static process_event_t EV_START, EV_MSG, EV_TX_EVENT;
-static struct etimer cpu_et, pace_et, rto_et, deadline_et, restart_et, rekey_et;
-static struct ctimer gap_ct;
+static struct etimer cpu_et, deadline_et, restart_et, rekey_et;
 
 PROCESS(pqcw_main_process, "pqcw main");
 PROCESS(pqcw_proto_process, "pqcw protocol");
-AUTOSTART_PROCESSES(&pqcw_main_process, &pqcw_proto_process);
+PROCESS(pqcw_bg_process, "pqcw background traffic");
+AUTOSTART_PROCESSES(&pqcw_main_process, &pqcw_proto_process, &pqcw_bg_process);
 
 /* ------------------------------------------------------------------ */
 /* Keys                                                                 */
@@ -155,20 +186,20 @@ static int is_initiator(void) { return role_initiator; }
 
 /* Simulated out-of-band provisioning: any node's public key is derivable. */
 static const uint8_t *lookup_peer(uint16_t id, void *arg) {
-  (void)arg;
+  sess_t *x = (sess_t *)arg;
   if(id == 0 || id == node_id) {
     return NULL;
   }
-  if(peer_pk_id != id) {
+  if(x->peer_pk_id != id) {
     if(PQCW_CFG_PROTO == PQCW_PROTO_KEM_AUTH) {
-      pqcw_provision_kem((pqcw_level_t)policy.static_level, id, peer_pk, tmp_sk);
+      pqcw_provision_kem((pqcw_level_t)policy.static_level, id, x->peer_pk, tmp_sk);
     } else {
-      pqcw_provision_sig(id, peer_pk, tmp_sk);
+      pqcw_provision_sig(id, x->peer_pk, tmp_sk);
     }
     memset(tmp_sk, 0, sizeof(tmp_sk));
-    peer_pk_id = id;
+    x->peer_pk_id = id;
   }
-  return peer_pk;
+  return x->peer_pk;
 }
 
 static void provision_self(void) {
@@ -190,39 +221,40 @@ static void hs_setup(void) {
   c.own_sk = own_sk;
   c.own_pk = own_pk;
   c.lookup = lookup_peer;
-  pqcw_hs_clear(&hs);
-  pqcw_hs_init(&hs, &c);
+  c.lookup_arg = S;
+  pqcw_hs_clear(&S->hs);
+  pqcw_hs_init(&S->hs, &c);
 }
 
 /* ------------------------------------------------------------------ */
 /* Reporting                                                            */
 /* ------------------------------------------------------------------ */
 static void session_begin(void) {
-  t_start = clock_time();
-  hs_finished = 0;
-  rejects = 0;
-  cyc0 = crypto_cycles;
-  txb0 = pqcw_tm.app_tx_bytes;
-  rxb0 = pqcw_tm.app_rx_bytes;
-  rounds0 = tx_rounds_total;
-  nack_tx0 = nack_tx;
-  nack_rx0 = nack_rx;
+  S->t_start = clock_time();
+  S->hs_finished = 0;
+  S->rejects = 0;
+  S->cyc0 = crypto_cycles;
+  S->txb0 = pqcw_tm.app_tx_bytes;
+  S->rxb0 = pqcw_tm.app_rx_bytes;
+  S->rounds0 = tx_rounds_total;
+  S->nack_tx0 = nack_tx;
+  S->nack_rx0 = nack_rx;
 }
 
 static void report_hs(const char *status) {
-  t_done = clock_time();
-  hs_finished = 1;
+  S->t_done = clock_time();
+  S->hs_finished = 1;
   printf("PQCW_HS id=%u role=%s cfg=%s mac=%s seq=%u status=%s level=%u lvl0=%u k=%u lat_ms=%lu"
          " sid=%u rejects=%u restarts=%u ignored=%lu errors=%lu rounds=%lu nack_tx=%lu nack_rx=%lu"
          " crypto_cycles=%llu app_tx_bytes=%lu app_rx_bytes=%lu\n",
          node_id, is_initiator() ? "I" : "R", PQCW_CFG_NAME, PQCW_MAC_NAME, seq, status,
-         LVL_BITS(hs.level), LVL_BITS(lvl0), PQCW_CFG_SELECTIVE ? k_span : 0u,
-         (unsigned long)((t_done - t_start) * 1000u / CLOCK_SECOND), hs.session_id, rejects,
-         restarts, (unsigned long)ignored_in, (unsigned long)hs_errors,
-         (unsigned long)(tx_rounds_total - rounds0), (unsigned long)(nack_tx - nack_tx0),
-         (unsigned long)(nack_rx - nack_rx0), (unsigned long long)(crypto_cycles - cyc0),
-         (unsigned long)(pqcw_tm.app_tx_bytes - txb0),
-         (unsigned long)(pqcw_tm.app_rx_bytes - rxb0));
+         LVL_BITS(S->hs.level), LVL_BITS(S->lvl0), PQCW_CFG_SELECTIVE ? k_span : 0u,
+         (unsigned long)((S->t_done - S->t_start) * 1000u / CLOCK_SECOND), S->hs.session_id, S->rejects,
+         S->restarts, (unsigned long)ignored_in, (unsigned long)hs_errors,
+         (unsigned long)(tx_rounds_total - S->rounds0), (unsigned long)(nack_tx - S->nack_tx0),
+         (unsigned long)(nack_rx - S->nack_rx0), (unsigned long long)(crypto_cycles - S->cyc0),
+         (unsigned long)(pqcw_tm.app_tx_bytes - S->txb0),
+         (unsigned long)(pqcw_tm.app_rx_bytes - S->rxb0));
 }
 
 /* ------------------------------------------------------------------ */
@@ -233,11 +265,11 @@ static uint8_t frames_per_block(void) {
     return k_span;
   }
   /* RAW: fragments of a full datagram */
-  return (uint8_t)(1u + (tx.block_payload + PQF_HDR_LEN + 8u + 95u) / 96u);
+  return (uint8_t)(1u + (S->tx.block_payload + PQF_HDR_LEN + 8u + 95u) / 96u);
 }
 
 static void udp_out(const uint8_t *buf, size_t len) {
-  simple_udp_sendto(&udp, buf, (uint16_t)len, &peer_addr);
+  simple_udp_sendto(&udp, buf, (uint16_t)len, &S->peer_addr);
   pqcw_tm.app_tx_dgrams++;
   pqcw_tm.app_tx_bytes += (uint32_t)len;
 }
@@ -252,41 +284,95 @@ static void feedback_out(const uint8_t *buf, size_t len) {
 static void tx_start(void) {
   uint16_t bp = PQCW_CFG_SELECTIVE ? pqf_block_payload(k_span, AVAIL, HC_RESERVE)
                                    : pqf_block_payload(0, AVAIL, HC_RESERVE);
-  etimer_stop(&rto_et);
-  if(pqf_tx_start(&tx, PQCW_CFG_SELECTIVE ? PQF_MODE_SELECTIVE : PQF_MODE_RAW, hs.session_id,
-                  next_msg_id, hs_out, (uint16_t)hs_out_len, bp, MAX_ROUNDS) != 0) {
-    printf("PQCW_ERR id=%u tx_start len=%u\n", node_id, (unsigned)hs_out_len);
+  etimer_stop(&S->rto_et);
+  if(pqf_tx_start(&S->tx, PQCW_CFG_SELECTIVE ? PQF_MODE_SELECTIVE : PQF_MODE_RAW, S->hs.session_id,
+                  next_msg_id, S->hs_out, (uint16_t)S->hs_out_len, bp, MAX_ROUNDS) != 0) {
+    printf("PQCW_ERR id=%u tx_start len=%u\n", node_id, (unsigned)S->hs_out_len);
     return;
   }
   next_msg_id = (uint8_t)((next_msg_id % 13u) + 1u); /* 1..13; 14/15 never used */
-  process_post(&pqcw_proto_process, EV_TX_EVENT, NULL);
+  process_post(&pqcw_proto_process, EV_TX_EVENT, S);
 }
 
 /* Sends the next pending block if the MAC queue has room; else re-arms pacing. */
 static void tx_pump(void) {
   size_t n;
   uint8_t need = (uint8_t)(frames_per_block() + 2u);
-  if(tx.state != PQF_TX_SENDING || !have_peer) {
+  if(S->tx.state != PQF_TX_SENDING || !S->have_peer) {
     return;
   }
   if(queuebuf_numfree() < need) {
-    etimer_set(&pace_et, MS2TICKS(10));
+    etimer_set(&S->pace_et, MS2TICKS(10));
     return;
   }
-  n = pqf_tx_next(&tx, dgram, sizeof(dgram));
+  n = pqf_tx_next(&S->tx, dgram, sizeof(dgram));
   if(n > 0) {
     udp_out(dgram, n);
-    etimer_set(&pace_et, MS2TICKS(PACE_MS_PER_FRAME * frames_per_block() + 1u));
+    etimer_set(&S->pace_et, MS2TICKS(PACE_MS_PER_FRAME * frames_per_block() + 1u));
   } else {
-    etimer_set(&rto_et, MS2TICKS(pqf_tx_timeout_ms(&tx, RTO_BASE_MS,
+    etimer_set(&S->rto_et, MS2TICKS(pqf_tx_timeout_ms(&S->tx, RTO_BASE_MS,
                                                   FRAME_MS * frames_per_block())));
+  }
+}
+
+/* Session slot of a peer. The initiator and a single-slot responder always
+   use slot 0; a multi-slot responder allocates a free slot for a new peer
+   on its first data block and returns NULL when every slot is busy. */
+static sess_t *slot_for(const uip_ipaddr_t *addr, int may_alloc) {
+  sess_t *f = NULL;
+  if(PQCW_RESP_SLOTS == 1 || is_initiator()) {
+    return &sess[0];
+  }
+  for(unsigned i = 0; i < PQCW_RESP_SLOTS; i++) {
+    if(sess[i].used && uip_ipaddr_cmp(&sess[i].peer_addr, addr)) {
+      return &sess[i];
+    }
+    if(!sess[i].used && f == NULL) {
+      f = &sess[i];
+    }
+  }
+  if(f == NULL || !may_alloc) {
+    return NULL;
+  }
+  f->used = 1;
+  uip_ipaddr_copy(&f->peer_addr, addr);
+  f->have_peer = 1;
+  f->done_at = 0;
+  f->hs_finished = 0;
+  pqf_rx_init(&f->rx, PQCW_CFG_SELECTIVE ? PQF_MODE_SELECTIVE : PQF_MODE_RAW);
+  memset(&f->tx, 0, sizeof(f->tx));
+  S = f;
+  hs_setup();
+  return f;
+}
+
+/* Responder: frees slots whose session ended LINGER ago (late duplicates are
+   still re-acknowledged meanwhile) or that stayed idle for SLOT_IDLE. */
+static void slot_sweep(void) {
+  clock_time_t now = clock_time();
+  if(PQCW_RESP_SLOTS == 1 || is_initiator()) {
+    return;
+  }
+  for(unsigned i = 0; i < PQCW_RESP_SLOTS; i++) {
+    sess_t *x = &sess[i];
+    if(!x->used || cpu_owner == x || x->msg_pending) {
+      continue;
+    }
+    if((x->done_at && now - x->done_at > (clock_time_t)SLOT_LINGER_S * CLOCK_SECOND) ||
+       (!x->done_at && now - x->last_active > (clock_time_t)SLOT_IDLE_S * CLOCK_SECOND)) {
+      etimer_stop(&x->pace_et);
+      etimer_stop(&x->rto_et);
+      ctimer_stop(&x->gap_ct);
+      x->used = 0;
+      x->have_peer = 0;
+    }
   }
 }
 
 static void gap_timeout(void *p) {
   size_t fl;
-  (void)p;
-  if(pqf_rx_on_gap_timeout(&rx, fbuf, sizeof(fbuf), &fl) == PQF_EV_FEEDBACK && fl) {
+  S = (sess_t *)p;
+  if(pqf_rx_on_gap_timeout(&S->rx, fbuf, sizeof(fbuf), &fl) == PQF_EV_FEEDBACK && fl) {
     feedback_out(fbuf, fl);
   }
 }
@@ -305,12 +391,17 @@ static void udp_rx(struct simple_udp_connection *c, const uip_ipaddr_t *sender_a
   if(pqf_peek(data, datalen, &type, &sid, &mid) != 0) {
     return;
   }
-  if(!have_peer) {
-    uip_ipaddr_copy(&peer_addr, sender_addr);
-    have_peer = 1;
+  if((S = slot_for(sender_addr, type == PQF_T_DATA)) == NULL) {
+    slot_full_drops++;
+    return;
+  }
+  S->last_active = clock_time();
+  if(!S->have_peer) {
+    uip_ipaddr_copy(&S->peer_addr, sender_addr);
+    S->have_peer = 1;
   }
   if(type == PQF_T_DATA) {
-    ev = pqf_rx_on_block(&rx, data, datalen, fbuf, sizeof(fbuf), &fl);
+    ev = pqf_rx_on_block(&S->rx, data, datalen, fbuf, sizeof(fbuf), &fl);
     if(fl > 0) {
       /* Feedback goes to the block's sender (normally the peer). */
       if((fbuf[0] >> 4) == PQF_T_NACK) {
@@ -320,20 +411,20 @@ static void udp_rx(struct simple_udp_connection *c, const uip_ipaddr_t *sender_a
       pqcw_tm.app_tx_dgrams++;
       pqcw_tm.app_tx_bytes += (uint32_t)fl;
     }
-    if(PQCW_CFG_SELECTIVE && rx.state == PQF_RX_RECEIVING) {
-      ctimer_set(&gap_ct, MS2TICKS(GAP_MS), gap_timeout, NULL);
+    if(PQCW_CFG_SELECTIVE && S->rx.state == PQF_RX_RECEIVING) {
+      ctimer_set(&S->gap_ct, MS2TICKS(GAP_MS), gap_timeout, S);
     }
     if(ev == PQF_EV_COMPLETE) {
-      ctimer_stop(&gap_ct);
-      process_post(&pqcw_proto_process, EV_MSG, NULL);
+      ctimer_stop(&S->gap_ct);
+      process_post(&pqcw_proto_process, EV_MSG, S);
     }
   } else {
     if(type == PQF_T_NACK) {
       nack_rx++;
     }
-    ev = pqf_tx_on_feedback(&tx, data, datalen);
+    ev = pqf_tx_on_feedback(&S->tx, data, datalen);
     if(ev == PQF_EV_DONE || ev == PQF_EV_RESEND) {
-      process_post(&pqcw_proto_process, EV_TX_EVENT, NULL);
+      process_post(&pqcw_proto_process, EV_TX_EVENT, S);
     }
   }
 }
@@ -346,7 +437,8 @@ static void cpu_wait_then(int action) {
   uint64_t cyc = pqcw_cost_take_pending();
   uint64_t us = pqcw_cost_cycles_to_us(cyc, F_CPU_HZ, EPS_PM);
   crypto_cycles += cyc;
-  post_action = action;
+  S->post_action = action;
+  cpu_owner = S;
   cpu_busy = 1;
   if(us == 0) {
     process_post(&pqcw_proto_process, PROCESS_EVENT_CONTINUE, &cpu_et);
@@ -357,15 +449,19 @@ static void cpu_wait_then(int action) {
 }
 
 static void stop_transport(void) {
-  etimer_stop(&rto_et);
-  etimer_stop(&pace_et);
+  etimer_stop(&S->rto_et);
+  etimer_stop(&S->pace_et);
 }
 
 static void finish_session(const char *status) {
-  if(hs_finished) {
+  if(S->hs_finished) {
     return;
   }
   report_hs(status);
+  if(!is_initiator()) {
+    S->done_at = clock_time() + 1;
+    return;
+  }
   etimer_stop(&deadline_et);
   etimer_stop(&restart_et);
   if(is_initiator()) {
@@ -385,11 +481,11 @@ static void handle_result(int r) {
   case PQCW_HS_RETRY:
   case PQCW_HS_REJECT:
     if(r == PQCW_HS_RETRY) {
-      rejects++;
+      S->rejects++;
       if(PQCW_CFG_ADAPTIVE) {
-        pqcw_ctrl_on_reject(&ctrl, hs_level, hs.level);
+        pqcw_ctrl_on_reject(&ctrl, S->hs_level, S->hs.level);
       }
-      hs_level = hs.level;
+      S->hs_level = S->hs.level;
     }
     cpu_wait_then(PA_SEND);
     break;
@@ -401,8 +497,8 @@ static void handle_result(int r) {
     break;
   default:
     hs_errors++;
-    printf("PQCW_ERR id=%u hs_result=%d state=%d sid=%u\n", node_id, r, (int)hs.state,
-           hs.session_id);
+    printf("PQCW_ERR id=%u hs_result=%d state=%d sid=%u\n", node_id, r, (int)S->hs.state,
+           S->hs.session_id);
     if(!is_initiator()) {
       finish_session("FAIL");
     }
@@ -437,7 +533,7 @@ static void controller_decide(void) {
   if(fix_level >= 0) {
     out.level = (uint8_t)fix_level;
   }
-  hs_level = out.level;
+  S->hs_level = out.level;
   k_span = out.k;
   printf("PQCW_CTRL id=%u seq=%u etx_x128=%u rssi=%d dc_pm=%u e_rem_mj=%lu -> level=%u k=%u"
          " t_rk_s=%lu e_hs_uj=%lu fixed=%d\n", node_id, seq, in.etx_x128, in.rssi_dbm, in.dc_pm,
@@ -452,34 +548,42 @@ static int start_session(int fresh) {
     if(PQCW_CFG_ADAPTIVE) {
       controller_decide();
     } else {
-      hs_level = PQCW_CFG_LEVEL;
+      S->hs_level = PQCW_CFG_LEVEL;
     }
-    lvl0 = hs_level;
-    restarts = 0;
+    S->lvl0 = S->hs_level;
+    S->restarts = 0;
     session_begin();
     etimer_set(&deadline_et, (clock_time_t)HS_DEADLINE_S * CLOCK_SECOND);
-    printf("PQCW_START id=%u seq=%u level=%u k=%u\n", node_id, seq, LVL_BITS(hs_level),
+    printf("PQCW_START id=%u seq=%u level=%u k=%u\n", node_id, seq, LVL_BITS(S->hs_level),
            PQCW_CFG_SELECTIVE ? k_span : 0u);
   }
   stop_transport();
   hs_setup();
   PQCLEAN_randombytes(sidb, 2);
-  r = pqcw_hs_start(&hs, (pqcw_level_t)hs_level, pqcw_get16(sidb), hs_out, sizeof(hs_out),
-                    &hs_out_len);
+  r = pqcw_hs_start(&S->hs, (pqcw_level_t)S->hs_level, pqcw_get16(sidb), S->hs_out, sizeof(S->hs_out),
+                    &S->hs_out_len);
   handle_result(r);
   return r;
 }
 
 static void process_message(void) {
-  const uint8_t *m = pqf_rx_msg(&rx, &msg_in_len);
+  const uint8_t *m = pqf_rx_msg(&S->rx, &msg_in_len);
   pqcw_hdr_t h;
   int r;
   if(m == NULL) {
     return;
   }
   memcpy(msg_in, m, msg_in_len);
-  pqf_rx_release(&rx);
+  pqf_rx_release(&S->rx);
   if(pqcw_hdr_read(msg_in, msg_in_len, &h) != 0) {
+    return;
+  }
+  if(PQCW_RESP_SLOTS > 1 && is_responder() && S->hs.state == PQCW_ST_IDLE &&
+     h.type != PQCW_T_KA_INIT && h.type != PQCW_T_SIG_INIT) {
+    /* Late duplicate of a finished session whose slot was already released:
+       nothing to resume, release the new slot again. */
+    ignored_in++;
+    S->done_at = clock_time() + 1;
     return;
   }
   if(is_responder() && (h.type == PQCW_T_KA_INIT || h.type == PQCW_T_SIG_INIT)) {
@@ -487,18 +591,18 @@ static void process_message(void) {
       printf("PQCW_RL id=%u dropped INIT\n", node_id);
       return;
     }
-    if(hs.state != PQCW_ST_IDLE || h.session_id != hs.session_id) {
+    if(S->hs.state != PQCW_ST_IDLE || h.session_id != S->hs.session_id) {
       hs_setup();
-      lvl0 = h.level;
+      S->lvl0 = h.level;
       session_begin();
     }
-    hs_level = h.level;
+    S->hs_level = h.level;
   }
-  r = pqcw_hs_input(&hs, msg_in, msg_in_len, hs_out, sizeof(hs_out), &hs_out_len);
+  r = pqcw_hs_input(&S->hs, msg_in, msg_in_len, S->hs_out, sizeof(S->hs_out), &S->hs_out_len);
   /* A message accepted by the handshake implicitly acknowledges the last
      message sent; ignored or invalid input (e.g. a forged reject) does not. */
-  if(r != PQCW_HS_IGNORED && r >= 0 && (tx.state == PQF_TX_SENDING || tx.state == PQF_TX_WAIT_FB)) {
-    tx.state = PQF_TX_DONE;
+  if(r != PQCW_HS_IGNORED && r >= 0 && (S->tx.state == PQF_TX_SENDING || S->tx.state == PQF_TX_WAIT_FB)) {
+    S->tx.state = PQF_TX_DONE;
     stop_transport();
   }
   if(r != PQCW_HS_IGNORED && r >= 0) {
@@ -510,6 +614,24 @@ static void process_message(void) {
 /* ------------------------------------------------------------------ */
 /* Processes                                                            */
 /* ------------------------------------------------------------------ */
+/* Session an event of the protocol process belongs to (NULL: stale). */
+static sess_t *session_of_event(process_event_t ev, void *data) {
+  if(ev == EV_MSG || ev == EV_TX_EVENT) {
+    return (sess_t *)data;
+  }
+  if(data == &cpu_et) {
+    return cpu_owner ? cpu_owner : &sess[0];
+  }
+  if(ev == PROCESS_EVENT_TIMER) {
+    for(unsigned i = 0; i < PQCW_RESP_SLOTS; i++) {
+      if(data == &sess[i].pace_et || data == &sess[i].rto_et) {
+        return &sess[i];
+      }
+    }
+  }
+  return &sess[0];
+}
+
 PROCESS_THREAD(pqcw_proto_process, ev, data)
 {
   int r;
@@ -517,6 +639,10 @@ PROCESS_THREAD(pqcw_proto_process, ev, data)
 
   while(1) {
     PROCESS_WAIT_EVENT();
+    S = session_of_event(ev, data);
+    if(S == NULL) {
+      continue;
+    }
 
     if(ev == EV_START && is_initiator()) {
       seq = 0;
@@ -528,7 +654,7 @@ PROCESS_THREAD(pqcw_proto_process, ev, data)
 
     } else if(ev == EV_MSG) {
       if(cpu_busy) {
-        msg_pending = 1;
+        S->msg_pending = 1;
       } else {
         process_message();
       }
@@ -536,55 +662,68 @@ PROCESS_THREAD(pqcw_proto_process, ev, data)
     } else if((ev == PROCESS_EVENT_TIMER || ev == PROCESS_EVENT_CONTINUE) && data == &cpu_et) {
       ENERGEST_OFF(ENERGEST_TYPE_CRYPTO);
       cpu_busy = 0;
-      if(post_action == PA_SEND) {
+      if(S->post_action == PA_SEND) {
         tx_start();
-      } else if(post_action == PA_REPORT) {
+      } else if(S->post_action == PA_REPORT) {
         finish_session("OK");
       }
-      post_action = PA_NONE;
-      if(msg_pending) {
-        msg_pending = 0;
-        process_message();
+      S->post_action = PA_NONE;
+      cpu_owner = NULL;
+      /* Messages that completed while the CPU was busy, own session first. */
+      for(unsigned i = 0; i <= PQCW_RESP_SLOTS && !cpu_busy; i++) {
+        sess_t *x = i == 0 ? S : &sess[i - 1];
+        if(x->used && x->msg_pending) {
+          x->msg_pending = 0;
+          S = x;
+          process_message();
+        }
       }
 
-    } else if(ev == PROCESS_EVENT_TIMER && data == &pace_et) {
+    } else if(ev == PROCESS_EVENT_TIMER && data == &S->pace_et) {
       tx_pump();
 
-    } else if(ev == PROCESS_EVENT_TIMER && data == &rto_et) {
-      r = pqf_tx_on_timeout(&tx);
+    } else if(ev == PROCESS_EVENT_TIMER && data == &S->rto_et) {
+      r = pqf_tx_on_timeout(&S->tx);
       if(r == PQF_EV_RESEND) {
         tx_rounds_total++;
         tx_pump();
-      } else if(r == PQF_EV_FAILED && is_initiator() && !hs_finished) {
-        finish_session("FAIL_TX");
+      } else if(r == PQF_EV_FAILED && is_initiator() && !S->hs_finished) {
+        if(retry_tx && S->restarts < restarts_max) {
+          /* Experiment F: M1 or M3 undeliverable (e.g. responder slots
+             busy): restart after a random back-off within RESTART_S. */
+          etimer_set(&restart_et, CLOCK_SECOND + random_rand() %
+                     ((clock_time_t)RESTART_S * CLOCK_SECOND));
+        } else {
+          finish_session("FAIL_TX");
+        }
       }
 
     } else if(ev == EV_TX_EVENT) {
-      if(tx.state == PQF_TX_SENDING) {
-        etimer_stop(&rto_et);
-        if(tx.round > 0 && tx.round_blocks == 0) {
+      if(S->tx.state == PQF_TX_SENDING) {
+        etimer_stop(&S->rto_et);
+        if(S->tx.round > 0 && S->tx.round_blocks == 0) {
           tx_rounds_total++;
         }
         tx_pump();
-      } else if(tx.state == PQF_TX_DONE) {
+      } else if(S->tx.state == PQF_TX_DONE) {
         stop_transport();
-        if(is_initiator() && pqcw_hs_established(&hs)) {
+        if(is_initiator() && pqcw_hs_established(&S->hs)) {
           finish_session("OK");
-        } else if(is_initiator() && restarts < restarts_max && !hs_finished) {
+        } else if(is_initiator() && S->restarts < restarts_max && !S->hs_finished) {
           /* M1 delivered: wait for M2, restart the handshake if it never comes. */
           etimer_set(&restart_et, (clock_time_t)RESTART_S * CLOCK_SECOND);
         }
       }
 
     } else if(ev == PROCESS_EVENT_TIMER && data == &restart_et) {
-      if(is_initiator() && !hs_finished && !pqcw_hs_established(&hs)) {
-        restarts++;
-        printf("PQCW_RESTART id=%u seq=%u n=%u\n", node_id, seq, restarts);
+      if(is_initiator() && !S->hs_finished && !pqcw_hs_established(&S->hs)) {
+        S->restarts++;
+        printf("PQCW_RESTART id=%u seq=%u n=%u\n", node_id, seq, S->restarts);
         start_session(0);
       }
 
     } else if(ev == PROCESS_EVENT_TIMER && data == &deadline_et) {
-      if(is_initiator() && !hs_finished) {
+      if(is_initiator() && !S->hs_finished) {
         finish_session("FAIL_DEADLINE");
       }
     }
@@ -592,10 +731,21 @@ PROCESS_THREAD(pqcw_proto_process, ev, data)
   PROCESS_END();
 }
 
+/* Storm start offset: uniform in [0, go_window_ms) from the node's PRNG
+   (seeded by the Cooja simulation seed). */
+static clock_time_t go_delay(void) {
+  uint32_t r = ((uint32_t)random_rand() << 16) | random_rand();
+  return MS2TICKS(go_window_ms ? r % go_window_ms : 0) + 1;
+}
+
 static void serial_command(const char *line) {
   char *end;
   if(strncmp(line, "tm ", 3) == 0) {
     pqcw_tm_print(line + 3, crypto_cycles);
+    if(is_responder() && PQCW_RESP_SLOTS > 1) {
+      printf("PQCW_RESP id=%u tag=%s slot_full=%lu rl_drop=%lu\n", node_id, line + 3,
+             (unsigned long)slot_full_drops, (unsigned long)rl.dropped);
+    }
   } else if(strcmp(line, "init") == 0) {
     role_initiator = 1;
   } else if(strncmp(line, "stab ", 5) == 0) {
@@ -608,6 +758,20 @@ static void serial_command(const char *line) {
   } else if(strncmp(line, "batt ", 5) == 0) {
     batt_e0_j = (uint32_t)strtoul(line + 5, &end, 10);
     batt_step_j = (uint32_t)strtoul(end, NULL, 10);
+  } else if(strcmp(line, "hold") == 0) {
+    hold_go = 1;
+  } else if(strncmp(line, "go ", 3) == 0) {
+    go_window_ms = (uint32_t)strtoul(line + 3, NULL, 10) * 1000u;
+    if(go_window_ms == 0) {
+      go_window_ms = 1;
+    }
+    process_post(&pqcw_main_process, PQCW_EV_GO, NULL);
+  } else if(strcmp(line, "rtx") == 0) {
+    retry_tx = 1;
+  } else if(strncmp(line, "rl ", 3) == 0) {
+    pqcw_rl_init(&rl, 60, policy.rate_max, (uint8_t)strtoul(line + 3, NULL, 10));
+  } else if(strncmp(line, "bg ", 3) == 0) {
+    bg_period_s = (uint16_t)strtoul(line + 3, NULL, 10);
   } else if(strncmp(line, "restart ", 8) == 0) {
     restarts_max = (uint8_t)strtoul(line + 8, NULL, 10);
   } else if(strncmp(line, "atk ", 4) == 0) {
@@ -626,6 +790,7 @@ PROCESS_THREAD(pqcw_main_process, ev, data)
   EV_START = process_alloc_event();
   EV_MSG = process_alloc_event();
   EV_TX_EVENT = process_alloc_event();
+  PQCW_EV_GO = process_alloc_event();
 
   /* Deterministic per-node DRBG seeded from the Cooja simulation seed. */
   seed[0] = (uint8_t)(node_id >> 8);
@@ -640,7 +805,11 @@ PROCESS_THREAD(pqcw_main_process, ev, data)
   pqcw_policy_default(&policy);
   pqcw_ctrl_init(&ctrl, &policy, NULL);
   pqcw_rl_init(&rl, 60, policy.rate_max, 8);
-  pqf_rx_init(&rx, PQCW_CFG_SELECTIVE ? PQF_MODE_SELECTIVE : PQF_MODE_RAW);
+  for(unsigned i = 0; i < PQCW_RESP_SLOTS; i++) {
+    pqf_rx_init(&sess[i].rx, PQCW_CFG_SELECTIVE ? PQF_MODE_SELECTIVE : PQF_MODE_RAW);
+  }
+  /* Slot 0 is permanently assigned unless this node is a multi-slot responder. */
+  sess[0].used = PQCW_RESP_SLOTS == 1 || !is_responder();
   pqcw_tm_init();
   simple_udp_register(&udp, PQCW_UDP_PORT, NULL, PQCW_UDP_PORT, udp_rx);
 
@@ -666,21 +835,95 @@ PROCESS_THREAD(pqcw_main_process, ev, data)
       }
     } else if(ev == PROCESS_EVENT_TIMER && data == &et) {
       if(role_initiator && !ready) {
-        if(NETSTACK_ROUTING.node_is_reachable() && NETSTACK_ROUTING.get_root_ipaddr(&peer_addr)) {
+        if(NETSTACK_ROUTING.node_is_reachable() &&
+           NETSTACK_ROUTING.get_root_ipaddr(&sess[0].peer_addr)) {
           ready = 1;
-          have_peer = 1;
-          printf("PQCW_READY id=%u stab_s=%lu\n", node_id, (unsigned long)stab_s);
+          sess[0].have_peer = 1;
+          printf("PQCW_READY id=%u stab_s=%lu rank=%u\n", node_id, (unsigned long)stab_s,
+                 (unsigned)curr_instance.dag.rank);
           etimer_set(&et, (clock_time_t)stab_s * CLOCK_SECOND + 1);
           continue;
         }
         etimer_set(&et, CLOCK_SECOND);
+      } else if(role_initiator && ready == 1 && hold_go) {
+        ready = 3; /* stabilised; the handshake waits for "go" */
+        if(go_window_ms) {
+          etimer_set(&go_et, go_delay());
+        }
       } else if(role_initiator && ready == 1) {
         ready = 2;
         process_post(&pqcw_proto_process, EV_START, NULL);
       } else if(!role_initiator) {
+        slot_sweep();
         etimer_set(&et, CLOCK_SECOND);
       }
+    } else if(ev == PROCESS_EVENT_TIMER && data == &go_et && ready == 3) {
+      ready = 2;
+      process_post(&pqcw_proto_process, EV_START, NULL);
+    } else if(ev == PQCW_EV_GO && ready == 3) {
+      etimer_set(&go_et, go_delay());
     }
+  }
+  PROCESS_END();
+}
+
+/* ------------------------------------------------------------------ */
+/* Background sensing traffic (Experiment F)                            */
+/* ------------------------------------------------------------------ */
+/* Every non-root node sends one BG_LEN-byte UDP reading to the root every
+   bg_period_s seconds (first one at a random offset within the period),
+   from the moment the root becomes reachable. Sender and root log every
+   packet (PQCW_DTX / PQCW_DRX), so the analysis computes the packet delivery
+   ratio for any time window (before, during and after a re-keying storm). */
+#define PQCW_BG_PORT 61618
+#define BG_LEN 32u
+static struct simple_udp_connection bg_udp;
+
+static void bg_rx(struct simple_udp_connection *c, const uip_ipaddr_t *sender_addr,
+                  uint16_t sender_port, const uip_ipaddr_t *receiver_addr,
+                  uint16_t receiver_port, const uint8_t *data, uint16_t datalen) {
+  (void)c; (void)sender_addr; (void)sender_port; (void)receiver_addr; (void)receiver_port;
+  if(datalen == BG_LEN) {
+    printf("PQCW_DRX src=%u seq=%lu\n", (unsigned)pqcw_get16(data),
+           (unsigned long)(((uint32_t)pqcw_get16(data + 2) << 16) | pqcw_get16(data + 4)));
+  }
+}
+
+PROCESS_THREAD(pqcw_bg_process, ev, data)
+{
+  static struct etimer bg_et;
+  static uint32_t bg_seq;
+  static uip_ipaddr_t root;
+  static uint8_t pkt[BG_LEN];
+  PROCESS_BEGIN();
+  simple_udp_register(&bg_udp, PQCW_BG_PORT, NULL, PQCW_BG_PORT, bg_rx);
+  if(is_responder()) {
+    PROCESS_EXIT();
+  }
+  /* Wait for the scenario command and for a route to the root. */
+  do {
+    etimer_set(&bg_et, CLOCK_SECOND);
+    PROCESS_WAIT_EVENT_UNTIL(etimer_expired(&bg_et));
+  } while(bg_period_s == 0 || !NETSTACK_ROUTING.node_is_reachable() ||
+          !NETSTACK_ROUTING.get_root_ipaddr(&root));
+  etimer_set(&bg_et, 1 + random_rand() % ((clock_time_t)bg_period_s * CLOCK_SECOND));
+  while(1) {
+    PROCESS_WAIT_EVENT_UNTIL(etimer_expired(&bg_et));
+    etimer_reset(&bg_et);
+    if(bg_seq == 0) {
+      etimer_set(&bg_et, (clock_time_t)bg_period_s * CLOCK_SECOND);
+    }
+    memset(pkt, 0, sizeof(pkt));
+    pkt[0] = (uint8_t)(node_id >> 8);
+    pkt[1] = (uint8_t)node_id;
+    pkt[2] = (uint8_t)(bg_seq >> 24);
+    pkt[3] = (uint8_t)(bg_seq >> 16);
+    pkt[4] = (uint8_t)(bg_seq >> 8);
+    pkt[5] = (uint8_t)bg_seq;
+    NETSTACK_ROUTING.get_root_ipaddr(&root);
+    simple_udp_sendto(&bg_udp, pkt, BG_LEN, &root);
+    printf("PQCW_DTX id=%u seq=%lu\n", node_id, (unsigned long)bg_seq);
+    bg_seq++;
   }
   PROCESS_END();
 }

@@ -23,8 +23,12 @@ import concurrent.futures as cf
 import csv
 import os
 import re
+import resource
+import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -33,7 +37,7 @@ COOJA_JAR = os.path.join(CONTIKI, "tools", "cooja", "build", "install", "cooja",
                          "cooja-full.jar")
 JAVA = os.path.join(ROOT, "third_party", ".gradle", "jdks", "eclipse_adoptium-25-amd64-linux.2",
                     "bin", "java")
-FW_DIR = os.path.join(ROOT, "build", "fw")
+FW_DIR = os.environ.get("PQCW_FW_DIR", os.path.join(ROOT, "build", "fw"))
 RUNS_DIR = os.path.join(ROOT, "logs", "runs")
 RES_DIR = os.path.join(ROOT, "experiments", "results")
 PY = os.path.join(ROOT, ".venv", "bin", "python")
@@ -54,27 +58,105 @@ ADAPT_SIM_TIMEOUT = 3000
 ADAPT_BATT_E0_J, ADAPT_BATT_STEP_J = 3000, 150
 ADAPT_PRR_SCHEDULE = "0:1.0,5:0.95,10:0.9"
 
+# Phase 4.5. Experiment D: 5-hop root cause (buffer sizes, RAW datagram size).
+D_QBUFS = ["32", "64"]
+# 1152 B: IPv6 (40) + UDP (8) + RPL-Lite SRH (8 + (hops - 1) * (16 - CmprI),
+# padded to 8) stays <= 1280 B up to 10 hops for any addresses sharing a /64
+# prefix (CmprI >= 8); the Phase 4 value of 1200 B only fits up to 4 hops.
+D_DGRAMS = [1152]
+D_QBUF_SEEDS = 5
+# 448 B: 6 fragments, so sicslowpan's check (fragments + 1 free queue buffers)
+# and the sender's pacing check (frames + 2) pass with stock QUEUEBUF = 8.
+D2_DGRAM = 448
+# Experiment F: 20-node mesh. (a) uses the MTU-safe RAW datagram (deep nodes).
+F_SYSTEMS = ["baseline_sig", "kem_auth_pqfrag", "full_adaptive"]
+MESH_DGRAM = {"baseline_sig": 1152, "kem_auth_pqfrag": 0, "full_adaptive": 0}
+# Mesh timeline per MAC (s): join limit, warm-up, storm window, storm limit,
+# cool-down, simulated-time limit. UDGM SUCCESS_RATIO_RX = 0.90.
+# The storm limit is the start window plus the handshake deadline and margin.
+MESH_T = {"csma": dict(join_max=600, warm=180, cool=180, deadline=300, margin=300),
+          "tsch": dict(join_max=1500, warm=300, cool=300, deadline=900, margin=300)}
+# Re-keying scenarios: every sensor starts its handshake at a uniform random
+# offset within the window ("storm": near-simultaneous; "stagger": spread).
+MESH_WINDOWS = {"csma": {"storm": 30, "stagger": 300}, "tsch": {"storm": 120}}
+
+
+def mesh_timing(mac, window):
+    t = dict(MESH_T[mac], window=window)
+    t["storm_max"] = window + t["deadline"] + t["margin"]
+    t["timeout"] = t["join_max"] + t["warm"] + t["storm_max"] + t["cool"] + 120
+    return t
+MESH_RX = 0.90
+MESH_WALL_S = {"csma": 3600, "tsch": 4 * 3600}  # 20 motes: wall-clock limit per run
+F_TSCH_SEEDS = 10
+# Experiment E: per-link PRR sweep at 3 hops.
+E_PRRS = [1.0, 0.95, 0.90, 0.85, 0.75, 0.70]
+
 
 # --------------------------------------------------------------------------
 # Firmware
 # --------------------------------------------------------------------------
-def fw_name(system, mac, qbuf="fair"):
-    return f"{system}_{mac}" + ("_stock" if qbuf == "stock" else "")
+MESH_SUFFIX = "_mesh"
+# (scenario, system) pairs re-run by experiment Fdiag.
+F_DIAG_RUNS = (("stagger", "full_adaptive"), ("storm", "kem_auth_pqfrag"))
+F_DIAG_TSCH_RUNS = (("storm", "kem_auth_pqfrag"),)
 
 
-def build_firmware():
+def fw_name(system, mac, qbuf="fair", diag=0, dgram=0):
+    n = f"{system}_{mac}"
+    if qbuf == "stock":
+        n += "_stock"
+    elif qbuf != "fair":
+        n += f"_q{qbuf}"
+    if dgram:
+        n += f"_d{dgram}"
+    if diag:
+        n += "_diag"
+    return n
+
+
+RAW_SYSTEMS = ("baseline_sig", "kem_auth_raw")
+
+
+def fw_variants(fwset):
+    """(system, mac, qbuf, diag, dgram) firmware variants of a build set."""
+    if fwset == "base":
+        v = [(s, m, "fair", 0, 0) for s in SYSTEMS for m in MACS]
+        v += [(s, m, "stock", 0, 0) for s in RAW_SYSTEMS for m in MACS]
+    elif fwset == "D":
+        v = [(s, m, "fair", 1, 0) for s in RAW_SYSTEMS for m in MACS]
+        v += [(s, m, q, 0, 0) for q in D_QBUFS for s in RAW_SYSTEMS for m in MACS]
+        v += [(s, m, "fair", 0, d) for d in D_DGRAMS for s in RAW_SYSTEMS for m in MACS]
+    elif fwset == "D2":
+        v = [(s, m, "stock", 0, D2_DGRAM) for s in RAW_SYSTEMS for m in MACS]
+    elif fwset == "F":
+        v = [(s, m, "fair", 0, MESH_DGRAM[s]) for s in F_SYSTEMS for m in MACS]
+    elif fwset == "Fdiag":
+        # Mesh firmware with uIP statistics and RPL/6LoWPAN INFO logs (Section 10 diagnosis).
+        v = [(s, "csma", "fair", 1, MESH_DGRAM[s]) for s in F_SYSTEMS]
+        v += [(s, "tsch", "fair", 1, MESH_DGRAM[s]) for _scen, s in F_DIAG_TSCH_RUNS]
+    else:
+        sys.exit(f"unknown firmware set {fwset}")
+    return v
+
+
+def build_firmware(fwset="base"):
     os.makedirs(FW_DIR, exist_ok=True)
-    variants = [(s, m, "fair") for s in SYSTEMS for m in MACS]
-    variants += [(s, m, "stock") for s in ("baseline_sig", "kem_auth_raw") for m in MACS]
     node = os.path.join(ROOT, "src", "node")
-    log = open(os.path.join(ROOT, "logs", "fw_build.log"), "w")
-    for s, m, q in variants:
+    log = open(os.path.join(ROOT, "logs", f"fw_build_{fwset}.log"), "w")
+    for s, m, q, diag, dgram in fw_variants(fwset):
         subprocess.run(["make", "TARGET=cooja", "clean"], cwd=node, stdout=log, stderr=log)
-        r = subprocess.run(["make", "-j8", "TARGET=cooja", "pqc-node.cooja", f"PQCW_CFG={s}",
-                            f"PQCW_MAC={m}", f"PQCW_QBUF={q}"], cwd=node, stdout=log, stderr=log)
+        cmd = ["make", "-j8", "TARGET=cooja", "pqc-node.cooja", f"PQCW_CFG={s}",
+               f"PQCW_MAC={m}", f"PQCW_QBUF={q}", f"PQCW_DIAG={diag}"]
+        if dgram:
+            cmd.append(f"PQCW_RAW_DGRAM={dgram}")
+        if fwset.startswith("F"):
+            cmd.append("PQCW_MESH=1")
+        r = subprocess.run(cmd, cwd=node, stdout=log, stderr=log)
         if r.returncode != 0:
-            sys.exit(f"firmware build failed: {s} {m} {q} (logs/fw_build.log)")
-        dst = os.path.join(FW_DIR, fw_name(s, m, q) + ".cooja")
+            sys.exit(f"firmware build failed: {s} {m} {q} (logs/fw_build_{fwset}.log)")
+        dst = os.path.join(FW_DIR, fw_name(s, m, q, diag, dgram)
+                           + (MESH_SUFFIX if fwset.startswith("F") else "") + ".cooja")
         os.replace(os.path.join(node, "build", "cooja", "pqc-node.cooja"), dst)
         print("built", os.path.relpath(dst, ROOT))
 
@@ -83,11 +165,12 @@ def build_firmware():
 # Job matrix
 # --------------------------------------------------------------------------
 def job(exp, scen, system, mac, hops, prr, seed, qbuf="fair", init_cmds=(), atk_cmds=(),
-        prr_schedule=None, timeout=None):
+        prr_schedule=None, timeout=None, diag=0, dgram=0):
     name = f"{scen}_{system}_{mac}_h{hops}_p{int(round(prr * 100))}_s{seed}"
     return dict(exp=exp, scen=scen, system=system, mac=mac, hops=hops, prr=prr, seed=seed,
                 qbuf=qbuf, init_cmds=list(init_cmds), atk_cmds=list(atk_cmds),
-                prr_schedule=prr_schedule, name=name, timeout=timeout or SIM_TIMEOUT[mac])
+                prr_schedule=prr_schedule, name=name, timeout=timeout or SIM_TIMEOUT[mac],
+                diag=diag, dgram=dgram)
 
 
 def matrix(exp, seeds):
@@ -116,6 +199,68 @@ def matrix(exp, seeds):
                                 init_cmds=[f"rekey {ADAPT_REKEYS} {ADAPT_GAP_S}",
                                            f"batt {ADAPT_BATT_E0_J} {ADAPT_BATT_STEP_J}"] + extra,
                                 prr_schedule=ADAPT_PRR_SCHEDULE, timeout=ADAPT_SIM_TIMEOUT))
+    elif exp == "Ddiag":
+        # Root-cause diagnosis: 5 hops, lossless, verbose RPL/6LoWPAN logs.
+        for seed in seeds:
+            for mac in MACS:
+                for s in RAW_SYSTEMS:
+                    jobs.append(job("Ddiag", "diag", s, mac, 5, 1.0, seed, diag=1))
+    elif exp == "D":
+        # Buffer sensitivity (QUEUEBUF 32/64) and MTU-aware RAW datagram size.
+        for seed in seeds:
+            for mac in MACS:
+                for s in RAW_SYSTEMS:
+                    for q in D_QBUFS if seed <= D_QBUF_SEEDS else ():
+                        jobs.append(job("D", f"q{q}", s, mac, 5, 1.0, seed, qbuf=q))
+                    for d in D_DGRAMS:
+                        jobs.append(job("D", f"d{d}", s, mac, 5, 1.0, seed, dgram=d))
+                        jobs.append(job("D", f"d{d}", s, mac, 5, 0.85, seed, dgram=d))
+    elif exp == "Areg":
+        # Regression of the Phase 4.5 firmware against Experiment A cells.
+        for seed in seeds:
+            for mac in MACS:
+                for hops in (1, 3):
+                    for s in SYSTEMS:
+                        jobs.append(job("Areg", "main", s, mac, hops, 0.85, seed))
+    elif exp == "F":
+        for seed in seeds:
+            for mac in MACS:
+                for scen, win in MESH_WINDOWS[mac].items():
+                    if mac == "tsch" and seed > F_TSCH_SEEDS:
+                        continue
+                    for s in F_SYSTEMS:
+                        t = mesh_timing(mac, win)
+                        j = job("F", scen, s, mac, 0, MESH_RX, seed, dgram=MESH_DGRAM[s],
+                                timeout=t["timeout"])
+                        j.update(name=f"{scen}_{s}_{mac}_s{seed}", mesh=True, heap="768M",
+                                 window=win, wall=MESH_WALL_S[mac])
+                        jobs.append(j)
+    elif exp == "Fdiag":
+        # Re-run selected CSMA mesh runs with the diagnosis firmware and full mote logs.
+        for seed in seeds:
+            for mac, runs in (("csma", F_DIAG_RUNS), ("tsch", F_DIAG_TSCH_RUNS)):
+                for scen, s in runs:
+                    t = mesh_timing(mac, MESH_WINDOWS[mac][scen])
+                    j = job("Fdiag", scen, s, mac, 0, MESH_RX, seed, dgram=MESH_DGRAM[s],
+                            timeout=t["timeout"], diag=1)
+                    j.update(name=f"{scen}_{s}_{mac}_s{seed}", mesh=True, heap="768M",
+                             window=MESH_WINDOWS[mac][scen], wall=MESH_WALL_S[mac])
+                    jobs.append(j)
+    elif exp == "D2":
+        # Stock buffers (8) with buffer-aware RAW datagrams (<= 6 fragments).
+        for seed in seeds:
+            for mac in MACS:
+                for s in RAW_SYSTEMS:
+                    jobs.append(job("D2", f"s{D2_DGRAM}", s, mac, 1, 1.0, seed, qbuf="stock",
+                                    dgram=D2_DGRAM))
+                    jobs.append(job("D2", f"s{D2_DGRAM}", s, mac, 5, 0.85, seed, qbuf="stock",
+                                    dgram=D2_DGRAM))
+    elif exp == "E":
+        for seed in seeds:
+            for mac in MACS:
+                for prr in E_PRRS:
+                    for s in SYSTEMS:
+                        jobs.append(job("E", "sweep", s, mac, 3, prr, seed))
     return jobs
 
 
@@ -128,27 +273,47 @@ def run_one(j, mem_max):
     done = os.path.join(rd, "result.txt")
     if os.path.exists(done):
         return j["name"], open(done).read().strip(), 0.0
-    fw = os.path.join(FW_DIR, fw_name(j["system"], j["mac"], j["qbuf"]) + ".cooja")
+    fw = os.path.join(FW_DIR, fw_name(j["system"], j["mac"], j["qbuf"], j.get("diag", 0),
+                                      j.get("dgram", 0)) + (MESH_SUFFIX if j.get("mesh") else "")
+                      + ".cooja")
     gen = [PY, os.path.join(ROOT, "scripts", "gen_csc.py"), "--firmware", fw,
            "--hops", str(j["hops"]), "--link-prr", str(j["prr"]), "--stab", str(STAB[j["mac"]]),
            "--timeout-s", str(j["timeout"]), "--title", j["name"],
            "-o", os.path.join(rd, "sim.csc")]
+    if j.get("mesh"):
+        t = mesh_timing(j["mac"], j["window"])
+        gen += ["--mesh", "--mesh-rx", str(MESH_RX), "--join-max-s", str(t["join_max"]),
+                "--warm-s", str(t["warm"]), "--window-s", str(t["window"]),
+                "--storm-max-s", str(t["storm_max"]), "--cool-s", str(t["cool"])]
     for c in j["init_cmds"]:
         gen += ["--init-cmd", c]
     for c in j["atk_cmds"]:
         gen += ["--atk-cmd", c]
     if j["prr_schedule"]:
         gen += ["--prr-schedule", j["prr_schedule"]]
+    if j.get("diag"):
+        gen += ["--log-all"]
     subprocess.run(gen, check=True)
-    cmd = ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={mem_max}",
-           "-p", "MemorySwapMax=0", "timeout", str(WALL_TIMEOUT_S),
-           JAVA, "-Xms64M", "-Xmx512M", "--enable-native-access=ALL-UNNAMED",
+    java = [JAVA, "-Xms64M", f"-Xmx{j.get('heap', '512M')}", "-XX:ReservedCodeCacheSize=64M",
+            "-XX:CompressedClassSpaceSize=128M", "-XX:MaxMetaspaceSize=192M",
+            "--enable-native-access=ALL-UNNAMED",
            "-Dslf4j.provider=ch.qos.logback.classic.spi.LogbackServiceProvider",
            "-cp", COOJA_JAR, "org.contikios.cooja.Main", "--no-gui", f"--contiki={CONTIKI}",
            f"--logdir={rd}", f"--random-seed={j['seed']}", os.path.join(rd, "sim.csc")]
+    wall = j.get("wall", WALL_TIMEOUT_S)
+    if USE_SYSTEMD:
+        cmd = ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={mem_max}",
+               "-p", "MemorySwapMax=0", "timeout", str(wall)] + java
+        pre = None
+    else:
+        # No user bus (e.g. WSLg hides it): per-process address-space limit
+        # plus the MemAvailable watchdog (mem_watchdog) instead of a cgroup.
+        cmd = ["timeout", str(wall)] + java
+        pre = _limit_as
     t0 = time.time()
     with open(os.path.join(rd, "cooja.log"), "w") as out:
-        rc = subprocess.run(cmd, cwd=rd, stdout=out, stderr=subprocess.STDOUT).returncode
+        rc = subprocess.run(cmd, cwd=rd, stdout=out, stderr=subprocess.STDOUT,
+                            preexec_fn=pre).returncode
     wall = time.time() - t0
     ok = "TEST OK" in open(os.path.join(rd, "cooja.log"), errors="replace").read()
     res = "OK" if ok else f"FAILED rc={rc}"
@@ -157,8 +322,63 @@ def run_one(j, mem_max):
     return j["name"], res, wall
 
 
-def run(exp, seeds, workers, mem_max):
-    jobs = matrix(exp, seeds)
+AS_LIMIT = 4 << 30           # bytes of address space per JVM (fallback mode)
+MEM_FLOOR_KB = 900 * 1024     # watchdog: kill the largest JVM below this
+
+
+def _have_systemd_user():
+    if not shutil.which("systemd-run"):
+        return False
+    r = subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "true"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return r.returncode == 0
+
+
+USE_SYSTEMD = None
+
+
+def _limit_as():
+    resource.setrlimit(resource.RLIMIT_AS, (AS_LIMIT, AS_LIMIT))
+    os.setsid()
+
+
+def _mem_available_kb():
+    for line in open("/proc/meminfo"):
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1])
+    return 1 << 30
+
+
+def mem_watchdog(stop):
+    """Kills the largest Cooja JVM of this user if MemAvailable drops below
+    MEM_FLOOR_KB, so an out-of-memory condition never reaches the session."""
+    while not stop.is_set():
+        if _mem_available_kb() < MEM_FLOOR_KB:
+            best, rss = None, 0
+            for pid in os.listdir("/proc"):
+                if not pid.isdigit():
+                    continue
+                try:
+                    cmd = open(f"/proc/{pid}/cmdline", "rb").read()
+                    if b"org.contikios.cooja.Main" not in cmd:
+                        continue
+                    r = int(open(f"/proc/{pid}/statm").read().split()[1])
+                except OSError:
+                    continue
+                if r > rss:
+                    best, rss = int(pid), r
+            if best:
+                print(f"watchdog: MemAvailable low, killing JVM {best}", file=sys.stderr)
+                os.kill(best, signal.SIGKILL)
+        stop.wait(2.0)
+
+
+def run(exp, seeds, workers, mem_max, macs=None):
+    global USE_SYSTEMD
+    USE_SYSTEMD = _have_systemd_user()
+    stop = threading.Event()
+    threading.Thread(target=mem_watchdog, args=(stop,), daemon=True).start()
+    jobs = [j for j in matrix(exp, seeds) if macs is None or j["mac"] in macs]
     t0 = time.time()
     n_ok = n_fail = 0
     status = os.path.join(ROOT, "logs", f"run_{exp}.status")
@@ -173,7 +393,8 @@ def run(exp, seeds, workers, mem_max):
             st.write(f"{i}/{len(jobs)} {name} {res.splitlines()[0]} wall={wall:.1f}s\n")
             st.flush()
         st.write(f"DONE exp={exp} jobs={len(jobs)} ok={n_ok} failed={n_fail} "
-                 f"elapsed={time.time() - t0:.0f}s\n")
+                 f"elapsed={time.time() - t0:.0f}s systemd={USE_SYSTEMD}\n")
+    stop.set()
     print(f"exp={exp} jobs={len(jobs)} ok={n_ok} failed={n_fail} elapsed={time.time() - t0:.0f}s")
 
 
@@ -311,15 +532,19 @@ def seed_range(s):
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("action", choices=["build", "run", "parse"])
-    p.add_argument("exp", nargs="?", choices=["A", "B", "C", "pilot"])
+    p.add_argument("exp", nargs="?", choices=["A", "B", "C", "pilot", "Ddiag", "D", "D2", "E", "Areg",
+                                            "F", "Fdiag"])
+    p.add_argument("--fwset", default="base", help="firmware set to build: base, D, D2, F or Fdiag")
     p.add_argument("--seeds", default="1-20")
     p.add_argument("--workers", type=int, default=5)
     p.add_argument("--mem-max", default="1200M")
+    p.add_argument("--macs", help="comma-separated MAC filter, e.g. csma")
     a = p.parse_args()
     if a.action == "build":
-        build_firmware()
+        build_firmware(a.fwset)
     elif a.action == "run":
-        run(a.exp, seed_range(a.seeds), a.workers, a.mem_max)
+        run(a.exp, seed_range(a.seeds), a.workers, a.mem_max,
+            a.macs.split(",") if a.macs else None)
     else:
         parse(a.exp)
 

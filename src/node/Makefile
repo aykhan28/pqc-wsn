@@ -40,6 +40,24 @@ CFLAGS += -DPQCW_CFG_LEVEL=$(PQCW_LEVEL) -DPQCW_CFG_K=$(PQCW_K)
 PQCW_QBUF ?= fair
 ifeq ($(PQCW_QBUF),stock)
   CFLAGS += -DPQCW_QBUF_STOCK=1
+else ifneq ($(filter-out fair,$(PQCW_QBUF)),)
+  # Numeric value: explicit QUEUEBUF_CONF_NUM (Experiment D sensitivity).
+  CFLAGS += -DPQCW_QBUF_NUM=$(PQCW_QBUF)
+endif
+
+# PQCW_DIAG=1: uIP statistics and verbose RPL/6LoWPAN logs (Experiment D).
+PQCW_DIAG ?= 0
+CFLAGS += -DPQCW_DIAG=$(PQCW_DIAG)
+
+# PQCW_MESH=1: multi-session responder for the 20-node mesh (Experiment F).
+PQCW_MESH ?= 0
+ifeq ($(PQCW_MESH),1)
+  CFLAGS += -DPQCW_RESP_SLOTS=8
+endif
+
+# PQCW_RAW_DGRAM: UDP payload of a RAW datagram (default 1200 B, pqfrag.h).
+ifneq ($(PQCW_RAW_DGRAM),)
+  CFLAGS += -DPQF_CONF_RAW_MAX_DGRAM=$(PQCW_RAW_DGRAM)u
 endif
 
 ifeq ($(PQCW_MAC),tsch)

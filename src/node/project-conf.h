@@ -16,7 +16,12 @@
 /* Queue buffers are always set explicitly: the Cooja platform silently raises
    the stock Contiki-NG default (8, os/contiki-default-conf.h) to 64
    (arch/platform/cooja/contiki-conf.h), which no constrained device has. */
-#if PQCW_QBUF_STOCK
+#if defined(PQCW_QBUF_NUM)
+/* Experiment D: buffer sensitivity (QUEUEBUF_CONF_NUM = 32 or 64), with
+   reassembly fragment buffers scaled to match. */
+#define QUEUEBUF_CONF_NUM PQCW_QBUF_NUM
+#define SICSLOWPAN_CONF_FRAGMENT_BUFFERS PQCW_QBUF_NUM
+#elif PQCW_QBUF_STOCK
 /* Experiment B: stock Contiki-NG limits for every system. */
 #define QUEUEBUF_CONF_NUM 8
 #elif !PQCW_CFG_SELECTIVE
@@ -39,10 +44,21 @@
 #define IEEE802154_CONF_PANID 0x81a5
 #endif
 
+#if PQCW_DIAG
+/* Experiment D diagnosis build: uIP drop counters (printed in PQCW_DIAG
+   lines) and verbose RPL / 6LoWPAN / MAC logs (SRH insertion, fragment
+   reassembly and queue buffer allocation). */
+#define UIP_CONF_STATISTICS 1
+#define LOG_CONF_LEVEL_RPL LOG_LEVEL_INFO
+#define LOG_CONF_LEVEL_IPV6 LOG_LEVEL_WARN
+#define LOG_CONF_LEVEL_6LOWPAN LOG_LEVEL_INFO
+#define LOG_CONF_LEVEL_MAC LOG_LEVEL_WARN
+#else
 #define LOG_CONF_LEVEL_RPL LOG_LEVEL_WARN
 #define LOG_CONF_LEVEL_IPV6 LOG_LEVEL_WARN
 #define LOG_CONF_LEVEL_6LOWPAN LOG_LEVEL_WARN
 #define LOG_CONF_LEVEL_MAC LOG_LEVEL_WARN
+#endif
 #define LOG_CONF_LEVEL_FRAMER LOG_LEVEL_WARN
 #define LOG_CONF_LEVEL_TCPIP LOG_LEVEL_WARN
 

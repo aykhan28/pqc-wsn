@@ -1,0 +1,15 @@
+component,text,rodata,data,bss,flash,static_ram
+Handshake core,3690,199,0,80,3889,80
+KEM-Auth,1208,18,0,0,1226,0
+ML-DSA baseline (SIGMA-I),1276,30,0,0,1306,0
+PQ-Frag transport,1728,0,0,0,1728,0
+Policy + rate limiter,392,0,0,0,392,0
+Adaptive controller,996,0,0,0,996,0
+Session state (1 session),0,0,0,25028,0,25028
+Harness (excluded),974,8,0,12476,982,12476
+FIPS 202 / SHA-2 (shared),12858,224,0,0,13082,0
+ML-KEM-512,3262,256,0,0,3518,0
+ML-KEM-768,3326,256,0,0,3582,0
+ML-KEM-1024,3520,256,0,0,3776,0
+ML-DSA-44,5564,1024,0,0,6588,0
+libc (newlib-nano),2108,0,80,332,2188,412
