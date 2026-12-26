@@ -14,7 +14,8 @@ PQCW_SRCS := \
   $(PQCW_ROOT)/src/transport/pqfrag.c \
   $(PQCW_ROOT)/src/adaptive/policy.c \
   $(PQCW_ROOT)/src/adaptive/controller.c \
-  $(PQCW_ROOT)/src/adaptive/ratelimit.c
+  $(PQCW_ROOT)/src/adaptive/ratelimit.c \
+  $(PQCW_ROOT)/src/adaptive/admission.c
 
 # PQClean schemes and shared code (randombytes is provided by src/crypto/drbg.c).
 PQCLEAN_SCHEMES := crypto_kem/ml-kem-512 crypto_kem/ml-kem-768 \

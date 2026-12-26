@@ -271,9 +271,12 @@ def mesh_depth(r=R_TX):
 TM_F = ["e_tx_us", "bytes_rx", "frames_rx", "crypto_cycles", "frames_tx", "bytes_tx"]
 
 
-def parse_mesh():
-    base = os.path.join(RUNS, "F")
+def parse_mesh(exp="F"):
+    """Per-node and per-run mesh results of experiment F (or H, Phase 4.6:
+    adds the RPL parent-switch, TSCH-leave and admission counters)."""
+    base = os.path.join(RUNS, exp)
     depth = mesh_depth()
+    systems = sorted(F_SYSTEMS + ["full_adaptive_adm"], key=len, reverse=True)
     node_rows, run_rows = [], []
     for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
         log = os.path.join(base, name, "COOJA.testlog")
@@ -281,10 +284,11 @@ def parse_mesh():
         if not os.path.exists(log) or not os.path.exists(res):
             continue
         scen, rest = name.split("_", 1)
-        system = next(s for s in F_SYSTEMS if rest.startswith(s))
+        system = next(s for s in systems if rest.startswith(s))
         mac = "tsch" if "_tsch_" in name else "csma"
         seed = int(name.rsplit("_s", 1)[1])
         ph, tx, rx, tm, hs_i, hs_r, ready, resp = {}, {}, set(), {}, {}, {}, {}, {}
+        netc = {}
         for line in open(log, errors="replace"):
             p = line.rstrip("\n").split(":", 2)
             if len(p) < 3 or not p[0].isdigit():
@@ -307,6 +311,12 @@ def parse_mesh():
                 ready[nid] = int(kv.get("rank", 0))
             elif msg.startswith("PQCW_RESP") and kv.get("tag") == "x":
                 resp = kv
+            elif msg.startswith("PQCW_NET"):
+                netc[(nid, kv["tag"])] = {k: int(kv[k]) for k in
+                                         ("psw", "tsch_leave", "adm_defer", "adm_forced",
+                                          "adm_defer_s")}
+            elif msg.startswith("PQCW_ADM"):
+                pass
         if not all(k in ph for k in "wsxz"):
             continue
         n_nodes = len(MESH20)
@@ -341,7 +351,14 @@ def parse_mesh():
             kr = (hs_r.get(kv.get("sid")) or [{}])[-1] if kv else {}
             succ = int(kv.get("status") == "OK" and kr.get("status") == "OK")
             ok_i += succ
-            node_rows.append(dict(run=name, scen=scen, system=system, mac=mac, seed=seed, node=n,
+            extra = {}
+            if exp != "F":
+                for f in ("psw", "tsch_leave", "adm_defer", "adm_forced", "adm_defer_s"):
+                    for a, b, lab in (("s", "x", "storm"), ("x", "z", "cool"), ("w", "s", "warm")):
+                        if (n, a) in netc and (n, b) in netc:
+                            extra[f"{f}_{lab}"] = netc[(n, b)][f] - netc[(n, a)][f]
+            node_rows.append(dict(**extra, run=name, scen=scen, system=system, mac=mac, seed=seed,
+                                  node=n,
                                   depth=depth[n], rank=ready.get(n, ""),
                                   status_i=kv.get("status", "NONE"),
                                   status_r=kr.get("status", "NONE"), success=succ,
@@ -355,7 +372,14 @@ def parse_mesh():
         n_c, r_c = pdr(ph["x"], ph["z"] - 15_000_000)
         deep = {n for n in range(2, n_nodes + 1) if depth[n] >= 3}
         n_sd, r_sd = pdr(ph["s"], ph["x"], deep)
-        run_rows.append(dict(run=name, scen=scen, system=system, mac=mac, seed=seed,
+        rextra = {}
+        if exp != "F":
+            for f in ("psw", "tsch_leave", "adm_defer", "adm_forced", "adm_defer_s"):
+                for a, b, lab in (("s", "x", "storm"), ("x", "z", "cool"), ("w", "s", "warm")):
+                    rextra[f"{f}_{lab}"] = sum(netc[(n, b)][f] - netc[(n, a)][f]
+                                               for n in range(1, n_nodes + 1)
+                                               if (n, a) in netc and (n, b) in netc)
+        run_rows.append(dict(**rextra, run=name, scen=scen, system=system, mac=mac, seed=seed,
                              result=open(res).readline().strip(), sensors=n_nodes - 1,
                              joined=len(ready), hs_ok=ok_i, hsr=100 * ok_i / (n_nodes - 1),
                              storm_s=(ph["x"] - ph["s"]) / 1e6 - 10,
@@ -371,8 +395,8 @@ def parse_mesh():
                              rl_drop=int(resp.get("rl_drop", 0))))
     N, R = pd.DataFrame(node_rows), pd.DataFrame(run_rows)
     if len(R):
-        write(N, "F_nodes.csv")
-        write(R, "F_runs.csv")
+        write(N, f"{exp}_nodes.csv")
+        write(R, f"{exp}_runs.csv")
     return N, R
 
 

@@ -2,6 +2,10 @@
 """Phase 4 statistical analysis and publication figures.
 
 Input : experiments/results/{A,B,C}_handshakes.csv (scripts/run_experiments.py parse)
+        The RAW-transport systems (a) and (b) use the MTU-safe 1152-byte datagram
+        (Phase 4.6 correction, docs/RESULTS.md Section 8): their Experiment A cells
+        are taken from A1152_handshakes.csv (1 and 3 hops) and from the Experiment D
+        scenario d1152 (5 hops); the Phase 4 1200-byte runs are not used.
 Output: experiments/results/summary_cells.csv   per-cell descriptive statistics
         experiments/results/summary_stats.csv   hypothesis tests (Holm-corrected)
         experiments/results/summary_attack.csv  Experiment C attack outcomes
@@ -340,7 +344,7 @@ def analytic_frames():
         p4 = sum(math.ceil(m.size / fc.PHY_PSDU_MAX) for m in msgs)
         raw = 0
         for m in msgs:
-            n = math.ceil(m.size / 1194)  # PQ-Frag RAW: <= 1200-byte datagrams incl. 6-byte header
+            n = math.ceil(m.size / 1146)  # PQ-Frag RAW: <= 1152-byte datagrams incl. 6-byte header
             base, extra = divmod(m.size, n)
             raw += sum(fc.frames_6lowpan_dgram(base + (i < extra) + fc.PQFRAG_HDR, avail, hc, hu)
                        for i in range(n))
@@ -596,9 +600,27 @@ def write_tables(S, T, ATK, AD, K, SB):
         f.write("\n".join(parts) + "\n")
 
 
+RAW_SYSTEMS = ["baseline_sig", "kem_auth_raw"]
+
+
+def corrected_A():
+    """Experiment A with (a) and (b) replaced by their 1152-byte datagram runs."""
+    A = load("A")
+    a1152, d = load("A1152"), load("D")
+    if a1152 is None or d is None:
+        sys.exit("A1152_handshakes.csv and D_handshakes.csv are required "
+                 "(run_experiments.py parse A1152 / parse D)")
+    d = d[d["scen"] == "d1152"]
+    A = A[~A["system"].isin(RAW_SYSTEMS)]
+    A = pd.concat([A, a1152, d], ignore_index=True)
+    A["scen"] = "main"
+    A["exp"] = "A"
+    return A
+
+
 def main():
     style()
-    A, B, C = load("A"), load("B"), load("C")
+    A, B, C = corrected_A(), load("B"), load("C")
     S = cell_stats(A)
     S.to_csv(os.path.join(RES, "summary_cells.csv"), index=False, float_format="%.4g")
     SB = None

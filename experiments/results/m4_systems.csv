@@ -1,9 +1,9 @@
 system,backend,flash,static_ram,peak_stack,peak_entry,ram_total
-(a) baseline_sig,clean,32691,25520,52280,pqcw_hs_input,77800
-(a) baseline_sig,m4fstack,59637,25520,5500,pqcw_hs_input,31020
-(b) kem_auth_raw,clean,26023,25520,10200,pqcw_hs_input,35720
-(b) kem_auth_raw,m4fstack,35833,25520,2676,pqcw_hs_input,28196
-(c) kem_auth_pqfrag,clean,26023,25520,10200,pqcw_hs_input,35720
-(c) kem_auth_pqfrag,m4fstack,35833,25520,2676,pqcw_hs_input,28196
-(d) full_adaptive,clean,34377,25520,21248,pqcw_hs_input,46768
-(d) full_adaptive,m4fstack,64165,25520,3700,pqcw_hs_input,29220
+(a) baseline_sig,clean,36005,28896,52280,pqcw_hs_input,81176
+(a) baseline_sig,m4fstack,62951,28896,5500,pqcw_hs_input,34396
+(b) kem_auth_raw,clean,29337,28896,10200,pqcw_hs_input,39096
+(b) kem_auth_raw,m4fstack,39147,28896,2676,pqcw_hs_input,31572
+(c) kem_auth_pqfrag,clean,29337,28896,10200,pqcw_hs_input,39096
+(c) kem_auth_pqfrag,m4fstack,39147,28896,2676,pqcw_hs_input,31572
+(d) full_adaptive,clean,37933,28896,21248,pqcw_hs_input,50144
+(d) full_adaptive,m4fstack,67721,28896,3700,pqcw_hs_input,32596

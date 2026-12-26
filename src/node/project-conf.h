@@ -42,7 +42,13 @@
    unicast per neighbor (RPL non-storing), default common. */
 #define TSCH_CONF_AUTOSTART 0
 #define IEEE802154_CONF_PANID 0x81a5
+/* Phase 4.6: count TSCH leaves (pqc-node.c), then run the default handler. */
+#define TSCH_CALLBACK_LEAVING_NETWORK pqcw_net_tsch_leave
 #endif
+
+/* Phase 4.6: count RPL parent switches (pqc-node.c); with TSCH the handler
+   then runs the default tsch_rpl_callback_parent_switch. */
+#define RPL_CALLBACK_PARENT_SWITCH pqcw_net_parent_switch
 
 #if PQCW_DIAG
 /* Experiment D diagnosis build: uIP drop counters (printed in PQCW_DIAG

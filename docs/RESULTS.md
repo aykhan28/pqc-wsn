@@ -1,4 +1,4 @@
-# Phase 4 and Phase 4.5 Results
+# Phase 4, 4.5 and 4.6 Results
 
 > **Correction notice (Phase 4.5).** Phase 4 reported that standard 6LoWPAN (systems (a)
 > and (b)) never completes a 5-hop handshake and attributed this to multi-hop fragmentation
@@ -13,9 +13,14 @@
 > measurements themselves are unchanged and reproduce bit-exactly (Section 8.5).
 
 This document reports the Phase 4 evaluation of the unified PQC-WSN stack
-(`docs/ARCHITECTURE.md`), Sections 1–7, and the Phase 4.5 extensions, Sections 8–12:
-root-cause diagnosis of the 5-hop collapse, a channel-loss sweep, a 20-node RPL mesh with
-background traffic and a re-keying storm, and the Cortex-M4 memory footprint.
+(`docs/ARCHITECTURE.md`), Sections 1–7, and two sets of extensions.
+
+- **Phase 4.5, Sections 8–11:** root-cause diagnosis of the 5-hop collapse, a
+  channel-loss sweep, a 20-node RPL mesh with background traffic and a re-keying storm,
+  and the Cortex-M4 memory footprint.
+- **Phase 4.6, Sections 12–13:** PQ-Frag DoS protection under an active adversary,
+  congestion-aware admission control in the 20-node storm, and the refresh of Sections 2–5
+  and Fig. 1–4 with the corrected 1152-byte baselines.
 
 Phase 4 in brief:
 
@@ -27,6 +32,10 @@ Phase 4 in brief:
 Phase 4.5 adds 869 Cooja simulations (D 200, D-diagnosis 8, D2 40, E 480, regression 48,
 20-node mesh 90, mesh diagnosis 3), all of which completed, and a Cortex-M4 cross-compiled
 footprint analysis.
+
+Phase 4.6 adds 560 Cooja simulations (A1152 320, G 160, H 80), all of which completed. Ten
+TSCH admission runs with a too-short storm phase were discarded and repeated
+(Section 13.1); they are not counted.
 
 All numbers are reproducible from the committed scripts and CSV files (Section 7).
 The complete per-cell and per-test tables are in
@@ -123,18 +132,25 @@ whole network, as the sum over all nodes.
 | Unpaired comparisons | Mann-Whitney U; effect size is Cliff's δ |
 | Adaptive vs. fixed | Wilcoxon signed-rank, paired by seed and re-key index; effect size is the matched-pairs rank-biserial r |
 
-- Holm-Bonferroni correction is applied jointly over all 142 tests in `summary_stats.csv`.
-- 111 of the 142 tests are significant at α = 0.05.
+- Holm-Bonferroni correction is applied jointly over all 190 tests in `summary_stats.csv`
+  (Phase 4.6: 180 Experiment A tests with the corrected (a)/(b) cells, plus 10 adaptive
+  tests; Phase 4 had 142 because the misconfigured 5-hop baselines had no latency or
+  energy samples).
+- 143 of the 190 tests are significant at α = 0.05.
+- Phase 4.5 and 4.6 experiments use their own Holm families (one per summary file).
 
 ### 1.5 Run inventory
 
 | Experiment | Runs | Handshakes | OK runs | Failed runs |
 |---|---:|---:|---:|---:|
 | A: 4 systems × 3 hop counts × 2 MACs × 2 channels × 20 seeds | 960 | 960 | 960 | 0 |
+| A1152 (Phase 4.6): (a), (b) with 1152-byte datagrams, 1 and 3 hops (5 hops: Exp. D) | 320 | 320 | 320 | 0 |
 | B: stock buffers, 1 hop, 4 systems × 2 MACs × 5 seeds | 40 | 40 | 40 | 0 |
 | C: 3 attack modes × 2 MACs × 20 seeds | 120 | 120 | 120 | 0 |
 | C: adaptive and fixed-1024 re-keying, CSMA, 2 × 20 seeds | 40 | 600 | 40 | 0 |
-| Total | 1,160 | 1,720 | 1,160 | 0 |
+| Total Phase 4 (A, B, C) | 1,160 | 1,720 | 1,160 | 0 |
+| G (Phase 4.6): 4 guard/attack scenarios × 2 MACs × 20 seeds, 3 handshakes each | 160 | 480 | 160 | 0 |
+| H (Phase 4.6): 4 systems × 2 MACs × 10 seeds, 20-node storm, 19 handshakes each | 80 | 1,520 | 80 | 0 |
 
 - "Failed" means the simulator run itself failed, not the handshake.
 - A run is OK when its test script terminates normally.
@@ -147,64 +163,69 @@ whole network, as the sum over all nodes.
 
 ## 2. Experiment A: Multi-Hop and Lossy-Channel Matrix
 
+> **Phase 4.6 refresh.** Every number, test and figure in this section (Fig. 1–4) uses the
+> correctly configured RAW baselines: (a) and (b) send MTU-safe 1152-byte datagrams
+> (Section 8). Their 1- and 3-hop cells were re-run as experiment `A1152` (320 runs) and
+> their 5-hop cells are the Experiment D scenario `d1152` (Section 8.3); systems (c) and (d)
+> are the unchanged Phase 4 runs. The Phase 4 1200-byte runs of (a) and (b) are no longer
+> used anywhere. n = 20 handshakes per cell; tests are Fisher exact (HSR) and Mann-Whitney U
+> (all other metrics), Holm-Bonferroni corrected over all 190 tests of
+> `summary_stats.csv`, with Cliff's δ as effect size.
+
 ### 2.1 Handshake success rate (Fig. 1)
 
 | MAC | PRR | Hops | (a) | (b) | (c) | (d) |
 |---|---|---|---:|---:|---:|---:|
 | CSMA / TSCH | 1.00 and 0.85 | 1 | 100 | 100 | 100 | 100 |
 | CSMA / TSCH | 1.00 and 0.85 | 3 | 100 | 100 | 100 | 100 |
-| CSMA / TSCH | 1.00 and 0.85 | 5 | **0** | **0** | **100** | **100** |
+| CSMA / TSCH | 1.00 and 0.85 | 5 | 100 | 100 | 100 | 100 |
 
-**Outcomes are deterministic per configuration**
-- Every cell is either 0/20 or 20/20 (Wilson CI [0, 16] % or [84, 100] %).
-- The 5-hop collapse of standard 6LoWPAN happens even on the lossless channel.
-- **Corrected root cause (Section 8):** the root never transmits the full 1200-byte M2
-  datagrams. At 5 hops, RPL-Lite's source routing header is 40 B, the IPv6 packet would be
-  1288 B > 1280 B, and `rpl_ext_header_srh_update()` drops it. No queue-buffer,
-  reassembly or MAC drop occurs. The Phase 4 explanation (fragment loss through hidden
-  terminals) was wrong.
-- With MTU-safe 1152-byte datagrams, (a) and (b) complete 20/20 handshakes in every 5-hop
-  cell (Section 8.3). The 5-hop HSR gap below is therefore an artefact of the RAW
-  configuration, not a property of standard 6LoWPAN.
-
-**PQ-Frag makes the difference**
-- PQ-Frag completes every 5-hop handshake; its blocks are small enough that the SRH never
-  matters.
-- Fisher exact test: p = 1.5·10⁻¹¹, p_Holm = 1.3·10⁻⁹ for (c) vs (a) and (c) vs (b) in
-  all four 5-hop cells. These tests compare against the misconfigured RAW baselines and are
-  superseded by Section 8.3.
-- Its selective recovery is exercised: mean NACKs per handshake are 1.35–1.75 for (c) and
-  1.95–2.15 for (d) at 5 hops.
+- All 48 cells complete 20/20 handshakes (Wilson 95 % CI [84, 100] %). No HSR difference
+  is significant (p_Holm = 1 for all 36 HSR tests).
+- The Phase 4 result "0 % for (a) and (b) at 5 hops" was an artefact of 1200-byte datagrams
+  exceeding the 1280-byte MTU once the root adds the 40-byte source routing header
+  (Section 8.2); it is withdrawn.
+- On these chain topologies, the systems therefore differ in latency, bytes and energy,
+  not in reachability. HSR differences appear under heavier loss (Section 9: break point
+  between PRR 0.75 and 0.70), in the 20-node mesh (Sections 10 and 13) and under active
+  attack (Section 12).
+- PQ-Frag's selective recovery is exercised: mean NACKs per handshake at 5 hops are
+  1.00–1.75 for (c) and 1.00–2.15 for (d).
 
 ### 2.2 Latency (Fig. 2)
 
-p95 handshake latency (ms), successful handshakes only; "–" means no successful handshake.
+p95 handshake latency (ms), successful handshakes.
 
 | MAC | PRR | Hops | (a) | (b) | (c) | (d) |
 |---|---|---|---:|---:|---:|---:|
-| CSMA | 1.00 | 1 | 2237 | 1189 | 1460 | 1986 |
-| CSMA | 1.00 | 3 | 7877 | 3272 | 3489 | 8201 |
-| CSMA | 1.00 | 5 | – | – | 7641 | 12780 |
-| CSMA | 0.85 | 1 | 3197 | 1709 | 1988 | 2884 |
-| CSMA | 0.85 | 3 | 9897 | 5768 | 4983 | 9683 |
-| CSMA | 0.85 | 5 | – | – | 9861 | 15540 |
-| TSCH | 1.00 | 1 | 12540 | 6630 | 8506 | 11450 |
-| TSCH | 1.00 | 3 | 24430 | 15710 | 9654 | 13220 |
-| TSCH | 1.00 | 5 | – | – | 15670 | 20780 |
-| TSCH | 0.85 | 1 | 30670 | 16700 | 19000 | 26720 |
-| TSCH | 0.85 | 3 | 76980 | 35130 | 33500 | 45440 |
-| TSCH | 0.85 | 5 | – | – | 53340 | 79760 |
+| CSMA | 1.00 | 1 | 2295 | 1190 | 1460 | 1986 |
+| CSMA | 1.00 | 3 | 8352 | 3148 | 3489 | 8201 |
+| CSMA | 1.00 | 5 | 16130 | 7198 | 7641 | 12780 |
+| CSMA | 0.85 | 1 | 3281 | 1712 | 1988 | 2884 |
+| CSMA | 0.85 | 3 | 10520 | 6441 | 4983 | 9683 |
+| CSMA | 0.85 | 5 | 18160 | 10290 | 9861 | 15540 |
+| TSCH | 1.00 | 1 | 12880 | 6630 | 8506 | 11450 |
+| TSCH | 1.00 | 3 | 24730 | 15590 | 9654 | 13220 |
+| TSCH | 1.00 | 5 | 36380 | 24700 | 15670 | 20780 |
+| TSCH | 0.85 | 1 | 31230 | 16700 | 19000 | 26720 |
+| TSCH | 0.85 | 3 | 57960 | 31220 | 33500 | 45440 |
+| TSCH | 0.85 | 5 | 150900 | 68070 | 53340 | 79760 |
 
 **(c) vs (a)**
-- Median latency is 33–60 % lower in all 8 cells where (a) succeeds.
-- Cliff's δ = −1.0 in every cell; p_Holm ≤ 5·10⁻⁶.
+- Median latency is 34.8–60.9 % lower in all 12 cells; p_Holm = 1.1·10⁻⁵ and
+  Cliff's δ ≤ −0.97 in every cell.
 
-**(c) vs (b)**
-- (c) is 10–27 % slower in median latency at 1 hop and on 3-hop CSMA: per-block pacing and
-  the end-of-round exchange cost time. This is significant after Holm correction except on
-  3-hop CSMA at PRR 0.85 (p_Holm = 0.80).
-- On 3-hop TSCH, (c) is faster: median −37.9 % on the lossless channel (p_Holm < 10⁻⁴) and
-  −16.6 % at PRR 0.85 (p_Holm = 0.13, not significant).
+**(b) vs (a)**
+- Median latency is 32.2–53.4 % lower in all 12 cells; p_Holm ≤ 1.9·10⁻⁵.
+
+**(c) vs (b): PQ-Frag alone**
+- At 1 hop (b) is faster: (c) is 22.8–26.7 % slower in median latency (per-block pacing and
+  the end-of-round exchange), significant in 3 of 4 cells.
+- On TSCH from 3 hops, (c) is faster: −37.9 % (3 hops, PRR 1.0), −38.0 % (5 hops, PRR 1.0)
+  and −30.5 % (5 hops, PRR 0.85), all p_Holm = 1.1·10⁻⁵; −18.3 % at 3 hops, PRR 0.85
+  (p_Holm = 0.19, not significant).
+- On CSMA at 3–5 hops the difference is between −10.8 % and +12.6 %; only the lossless
+  3-hop cell (+12.6 %, p_Holm = 1.8·10⁻⁴) is significant.
 
 ### 2.3 Bytes, frames and the fragmentation model (Fig. 4)
 
@@ -213,28 +234,31 @@ p95 handshake latency (ms), successful handshakes only; "–" means no successfu
 | Count | (a) | (b) | (c) |
 |---|---:|---:|---:|
 | P4 model (payload / 127 B, no headers) | 53 | 27 | 27 |
-| Analytic model (`scripts/frag_calc.py`, multi-hop headers) | 72 | 37 | 49 |
-| Measured, CSMA | 73.6 | 39.8 | 49.7 |
-| Measured, TSCH | 72.8 | 38.9 | 48.6 |
+| Analytic model (`scripts/frag_calc.py`, multi-hop headers, 1152-byte datagrams) | 72 | 37 | 49 |
+| Measured, CSMA | 75.6 | 39.8 | 49.8 |
+| Measured, TSCH | 74.6 | 39.1 | 49.0 |
 
-- The analytic model is within 1–3 frames (≤ 7 %) of the measurement.
-- The header-free model of P4 underestimates the frame count by 28–46 %.
+- The analytic model is within 0–4 frames (≤ 5 %) of the measurement.
+- The header-free model of P4 underestimates the frame count by 30–46 %.
 
-**Bytes on air relative to (a)** (cells where (a) succeeds)
+**Bytes on air relative to (a)** (all 12 cells; bytes: cell means, frames: cell medians)
 
 | System | Bytes | Frames | p_Holm |
 |---|---|---|---|
-| (b) | −48.8 to −49.3 % | −45.7 to −47.2 % | ≤ 7·10⁻⁶ |
-| (c) | −33.4 to −41.8 % | −28 to −33 % | ≤ 7·10⁻⁶ |
+| (b) | −38.1 to −53.0 % | −36.1 to −47.9 % | ≤ 1.1·10⁻⁵ |
+| (c) | −30.9 to −54.6 % | −20.9 to −48.1 % | ≤ 1.1·10⁻⁵ |
+
+- The smallest savings of (b) are at 5 hops (−38.1 % CSMA and −41.5 % TSCH at PRR 1.0 and
+  0.85 respectively): the 1152-byte datagrams need slightly more frames per byte than the
+  Phase 4 1200-byte ones, and every RAW datagram carries the 40-byte SRH downwards.
 
 **PQ-Frag overhead relative to (b)**
-- (c) transmits 15–30 % more bytes and 25–35 % more frames than (b) where (b) works.
-- The cost has three sources:
-  - compressed IPv6/RPL/UDP headers repeated in every single-frame chunk;
-  - the 6-byte PQ-Frag header;
-  - end-of-round ACK/NACK datagrams.
-- PQ-Frag spends this overhead to buy lower latency under loss and independence from stock
-  buffer sizes (Sections 8.3 and 8.4).
+- At 1–3 hops (c) transmits 14.7–29.8 % more bytes and 24.7–33.6 % more frames than (b):
+  compressed headers repeated in every block, the 6-byte PQ-Frag header and the
+  end-of-round ACK/NACK datagrams.
+- At 5 hops on lossy links the order reverses: (c) sends 14.4–22.4 % fewer bytes than (b)
+  (CSMA PRR 0.85 and 1.0, TSCH PRR 0.85), because a lost fragment costs (b) a whole
+  1152-byte datagram but (c) only one k-frame block.
 
 ### 2.4 Energy (Fig. 3)
 
@@ -243,33 +267,37 @@ Mean network energy per handshake (mJ), ε = 0.
 | MAC | PRR | Hops | (a) | (b) | (c) | (d) |
 |---|---|---|---:|---:|---:|---:|
 | CSMA | 1.00 | 1 | 9.5 | 4.5 | 6.1 | 8.3 |
-| CSMA | 1.00 | 3 | 27.6 | 13.0 | 21.8 | 31.4 |
-| CSMA | 1.00 | 5 | – | – | 41.8 | 58.6 |
-| CSMA | 0.85 | 1 | 11.9 | 5.7 | 7.6 | 10.6 |
-| CSMA | 0.85 | 3 | 38.3 | 19.4 | 28.1 | 39.5 |
-| CSMA | 0.85 | 5 | – | – | 55.8 | 78.2 |
-| TSCH | 1.00 | 1 | 6.7 | 2.9 | 4.2 | 5.6 |
-| TSCH | 1.00 | 3 | 16.8 | 8.3 | 13.2 | 17.1 |
-| TSCH | 1.00 | 5 | – | – | 22.7 | 29.2 |
+| CSMA | 1.00 | 3 | 28.5 | 13.1 | 21.8 | 31.4 |
+| CSMA | 1.00 | 5 | 73.1 | 43.8 | 41.8 | 58.6 |
+| CSMA | 0.85 | 1 | 12.0 | 5.7 | 7.6 | 10.6 |
+| CSMA | 0.85 | 3 | 37.5 | 19.9 | 28.1 | 39.5 |
+| CSMA | 0.85 | 5 | 103.4 | 57.4 | 55.8 | 78.2 |
+| TSCH | 1.00 | 1 | 6.6 | 2.9 | 4.2 | 5.6 |
+| TSCH | 1.00 | 3 | 16.7 | 8.3 | 13.2 | 17.1 |
+| TSCH | 1.00 | 5 | 27.0 | 13.9 | 22.7 | 29.2 |
 | TSCH | 0.85 | 1 | 8.2 | 3.7 | 5.0 | 7.0 |
-| TSCH | 0.85 | 3 | 22.8 | 11.1 | 16.9 | 23.4 |
-| TSCH | 0.85 | 5 | – | – | 31.0 | 42.8 |
+| TSCH | 0.85 | 3 | 22.2 | 11.0 | 16.9 | 23.4 |
+| TSCH | 0.85 | 5 | 51.2 | 30.3 | 31.0 | 42.8 |
 
 **Radio dominates**
 - CRYPTO energy per handshake (initiator + responder, ε = 0):
   - 0.45 mJ for KEM-Auth at ML-KEM-512, (b) and (c);
   - 0.75 mJ for (d) at ML-KEM-1024;
   - 1.87 mJ for (a), dominated by ML-DSA-44 signing.
-- As a share of the total: 0.7–15 % for (b)/(c), 0.9–14 % for (d) and 3.7–28 % for (a).
+- As a share of the total: 0.8–15 % for (b)/(c), 0.9–14 % for (d) and 1.8–28 % for (a).
   The largest shares occur at 1 hop on TSCH, where radio energy is smallest.
 - A 20 % flash wait-state penalty changes totals by at most 0.4 mJ.
 
-**Savings relative to (a)**
+**Savings relative to (a)** (all 12 cells, cell means; p_Holm from Mann-Whitney U)
 
 | System | Energy saving | With ε = 0.2 | p_Holm |
 |---|---|---|---|
-| (b) | 49 to 56 % | 50 to 57 % | ≤ 7·10⁻⁶ |
-| (c) | 21 to 38 % | 22 to 40 % | ≤ 5·10⁻⁶ |
+| (b) | 40.0 to 55.8 % | 40.2 to 56.9 % | ≤ 1.1·10⁻⁵ |
+| (c) | 16.1 to 46.0 % | 16.9 to 46.1 % | ≤ 1.1·10⁻⁵ |
+
+- (c) vs (b), medians: (c) needs 33.6–65.8 % more energy at 1–3 hops and on lossless
+  5-hop TSCH; at 5 hops on CSMA and on lossy 5-hop TSCH the two are equal (−2.2 to −4.2 %,
+  p_Holm ≥ 0.19).
 
 ## 3. Experiment B: Stock `QUEUEBUF_CONF_NUM = 8`
 
@@ -382,21 +410,22 @@ Phase 4 evaluation against the misconfigured baseline is kept in brackets for tr
 | 1 | Handshake success at 5 hops, PRR 0.85, improved by ≥ 20 pp | (a) and (c) both 100 % (20/20), CSMA and TSCH: 0 pp. With stock buffers and buffer-aware datagrams, (b) reaches 80 % (4/5) on CSMA vs 100 % for (c). [Phase 4: +100 pp, invalid] | **No** |
 | 1 | p95 latency at 5 hops, PRR 0.85, reduced by ≥ 30 % | (c) vs (a): −45.7 % (CSMA), −64.7 % (TSCH); p_Holm = 3·10⁻⁶, Cliff's δ = −1.0 | **Yes** |
 | 1 | Energy at 5 hops, PRR 0.85, reduced by ≥ 30 % | (c) vs (a), mean: −46.0 % (CSMA), −39.6 % (TSCH); p_Holm = 3·10⁻⁶, Cliff's δ = −1.0 | **Yes** |
-| 1 | Analytic model error reported | Analytic frame model within 1–3 frames (≤ 7 %) of measurement; P4 model −28 to −46 % | **Yes** |
-| 2 | ≥ 40 % fewer bytes on air than ML-KEM + ML-DSA-44 | KEM-Auth (b): −48.2 to −51.4 % in all 8 cells | **Yes** |
-| 2 | ≥ 30 % less energy per authenticated handshake | KEM-Auth (b): −49.4 to −56.1 % (ε = 0.2: −49.6 to −57.2 %) | **Yes** |
+| 1 | Analytic model error reported | Analytic frame model within 0–4 frames (≤ 5 %) of measurement; P4 model −30 to −46 % | **Yes** |
+| 2 | ≥ 40 % fewer bytes on air than ML-KEM + ML-DSA-44 | KEM-Auth (b): −38.1 to −53.0 % over all 12 cells; 11 of 12 cells meet the threshold, 5-hop CSMA at PRR 1.0 does not (−38.1 %). [Phase 4: −48.2 to −51.4 % over the 8 cells where the misconfigured (a) succeeded] | **Partially** |
+| 2 | ≥ 30 % less energy per authenticated handshake | KEM-Auth (b): −40.0 to −55.8 % over all 12 cells (ε = 0.2: −40.2 to −56.9 %) | **Yes** |
 | 2 | All security lemmas proven | 19/19 Tamarin lemmas verified (Phase 3) | **Yes** |
 | 3 | ≥ 15 % longer lifetime than fixed Level 3 | +34.1 % in the low-budget regime; +10.8 % over the whole compressed trace | **Partially** |
 | 3 | Zero successful downgrades below the floor in all attack runs | 0/120 | **Yes** |
 
-**Summary (Phase 4.5):** 7 of 9 criteria are fully met, 1 partially, and 1 is not met
-(5-hop HSR gain). The latency and energy gains at 5 hops combine both contributions:
+**Summary (Phase 4.6, all baselines corrected):** 6 of 9 criteria are fully met,
+2 partially (bytes on air: 11 of 12 cells; lifetime: low-budget regime only), and 1 is not
+met (5-hop HSR gain). The latency and energy gains at 5 hops combine both contributions:
 KEM-Auth removes the signature bytes and PQ-Frag repairs losses selectively. PQ-Frag alone
 ((c) vs (b), Section 8.3) is significant for TSCH latency (−30 % median at PRR 0.85) and
 for stock buffers (−59 to −87 %), but not for CSMA latency or energy with 24 buffers.
 
-For information, the combined stack (c) gives 36.9–41.9 % fewer bytes and 21–38 % less
-energy than (a). This is below the #2 thresholds, which were defined for KEM-Auth (b).
+For information, the combined stack (c) gives 30.9–54.6 % fewer bytes and 16.1–46.0 % less
+energy than (a) over all 12 cells. The #2 thresholds were defined for KEM-Auth (b).
 
 ## 6. Findings and Limitations
 
@@ -440,6 +469,23 @@ energy than (a). This is below the #2 thresholds, which were defined for KEM-Aut
 7. **KEM-Auth fits the smallest target MCU (Phase 4.5, Section 11).**
    - With portable code, the signature baseline needs 95 % of a CC2652R's 80 KB RAM
      (51 KB of it ML-DSA signing stack); KEM-Auth needs 44 %, with 4.3 KB of protocol code.
+8. **Unauthenticated fragmentation is a DoS lever; a keyless hash chain removes it
+   (Phase 4.6, Section 12).**
+   - One on-path adversary injecting forged NACKs and poisoned blocks stops every PQ-Frag
+     handshake (HSR 0 %) and inflates honest traffic 4.6–6.1× (up to 11×).
+   - The guard (session-bound hash chain, NACK merging and a 2× retransmission budget)
+     restores 70 % (CSMA) and 78 % (TSCH) HSR and lets no forged block into a
+     reassembled message; amplification falls to 2.5–2.9× and honest energy by 27–31 %.
+   - Without attack it costs 18–22 % bytes, 17–19 % energy and 15 % median latency.
+9. **Reactive admission control mitigates the storm on CSMA but not on TSCH (Phase 4.6,
+   Section 13).**
+   - On CSMA, deferring starts while the parent link, queue or route is congested raises
+     storm HSR from 33.7 % to 55.8 % and background PDR from 35 % to 62 %, eliminates
+     transport-level failures and restores 96 % PDR after re-keying; the re-keying phase
+     lasts 1.8× longer.
+   - On TSCH, synchronisation is lost and not recovered for every system, with or
+     without admission (HSR 19.5 % vs. 20.5 %). Network-wide re-keying on TSCH must be paced
+     proactively from the schedule capacity.
 
 ### 6.2 Limitations
 
@@ -452,6 +498,8 @@ energy than (a). This is below the #2 thresholds, which were defined for KEM-Aut
 | L5 | Frame and byte counters count each distinct link-layer frame once. MAC retransmissions appear in Energest TX time (radio energy), not in the frame counts. |
 | L6 | The mesh uses one fixed 20-node layout and the unit-disk graph model with a uniform 0.90 reception ratio; mesh differences between systems are not significant after the Holm correction with 10 runs per cell, except per-sensor energy in the staggered scenario. The TSCH recovery mechanism was instrumented in one run. |
 | L7 | The Cortex-M4 footprint covers the PQC handshake, transport and controller, not Contiki-NG, the radio driver or interrupt stacks; the m4fstack figures combine our static analysis with stack and code sizes published by pqm4. |
+| L8 | Experiment G uses a lossless 3-hop chain with one adversary at the middle relay. The guard is keyless: it binds fragments to the anchor carried in the first block, so it detects injection and replay but not an on-path node that drops or rewrites the anchor itself; dropping attacks are out of scope and reduce to loss. |
+| L9 | Experiment H uses the single Experiment F layout and storm window, and fixed admission thresholds (not tuned per network); with 10 runs per cell only the CSMA storm and cool-down PDR and HSR vs. (a) remain significant after the Holm correction (HSR vs. (d): p = 0.002, p_Holm = 0.061). |
 
 ## 7. Reproduction and Artefacts
 
@@ -474,7 +522,19 @@ energy than (a). This is below the #2 thresholds, which were defined for KEM-Aut
 .venv/bin/python scripts/analyze_phase45.py                       # D, E, F, Fig. 6-8
 .venv/bin/python scripts/diag_mesh.py                             # F_diag.csv
 .venv/bin/python scripts/m4_footprint.py                          # needs arm-none-eabi-gcc
+
+# Phase 4.6
+.venv/bin/python scripts/run_experiments.py run A1152 --seeds 1-20
+.venv/bin/python scripts/run_experiments.py parse A1152          # Section 2 uses A1152 + D
+.venv/bin/python scripts/analyze_results.py                       # Sections 2-5, Fig. 1-5
+.venv/bin/python scripts/run_experiments.py build --fwset G      # also H
+.venv/bin/python scripts/run_experiments.py run G --seeds 1-20 --workers 4
+.venv/bin/python scripts/run_experiments.py run H --seeds 1-10 --workers 7
+.venv/bin/python scripts/analyze_phase46.py                       # G, H, Fig. 9-10
 ```
+
+Phase 4.6 firmware keeps its own names (`*_p46.cooja`, `*_mesh46.cooja`), so the Phase 4
+and 4.5 firmware remains reproducible.
 
 Phase 4.5 firmware is written to `build/fw` by default; `PQCW_FW_DIR` selects another
 directory (the regression runs used a separate `build/fw_v45`).
@@ -493,9 +553,9 @@ directory (the regression runs used a separate `build/fw_v45`).
 |---|---|
 | `experiments/results/{A,B,C}_handshakes.csv`, `*_runs.csv` | One row per handshake / run (raw parsed data) |
 | `experiments/results/summary_cells.csv` | Per-cell descriptive statistics and CIs |
-| `experiments/results/summary_stats.csv` | 142 tests: p, p_Holm, effect sizes |
+| `experiments/results/summary_stats.csv` | 190 tests: p, p_Holm, effect sizes (corrected baselines) |
 | `experiments/results/summary_attack.csv`, `summary_adaptive.csv`, `summary_stock_queuebuf.csv` | Experiments B and C |
-| `experiments/results/summary_criteria.csv` | Phase 4 criteria evaluation (superseded by Section 5) |
+| `experiments/results/summary_criteria.csv` | Criteria evaluation against the corrected baselines (Section 5) |
 | `experiments/results/tables.md` | Full Markdown tables |
 | `figures/fig1_hsr_vs_hops` … `fig5_adaptive_and_downgrade` (`.png` at 300 dpi, `.pdf`) | Figures 1–5 |
 | `experiments/results/D_diag.csv`, `D_srh_budget.csv` | 5-hop diagnosis counters, SRH budget per hop count (Section 8.2) |
@@ -936,3 +996,233 @@ the re-keying phase in both scenarios.
   difference between systems is the stack (2.7 KB for KEM-Auth vs 5.5 KB for (a)).
 - The figures exclude Contiki-NG, the radio driver and interrupt stacks, which add to every
   system equally.
+
+### 11.5 Phase 4.6 sources: guard and admission control
+
+`scripts/m4_footprint.py` was re-run on the Phase 4.6 sources (52 objects, 0 warnings).
+The harness now also calls the admission check (Section 13).
+
+| Change vs. Section 11.3 | Flash (B) | Static RAM (B) |
+|---|---:|---:|
+| PQ-Frag guard code (chain hashing, guarded sender/receiver) | +3,222 | 0 |
+| Guard state in `pqf_tx_t` / `pqf_rx_t` (2 × 96 links of 8 B, pool of 4 × 384 B alternatives) | 0 | +3,336 |
+| Admission control (`adaptive/admission.c`) and its state | +242 | +40 |
+
+| System | Back-end | Flash (B) | Static RAM (B) | Peak stack (B) | CC2652R RAM (%) | nRF52840 RAM (%) |
+|---|---|---:|---:|---:|---:|---:|
+| (a) ML-KEM + ML-DSA | clean | 36,005 | 28,896 | 52,280 | 99.1 | 31.0 |
+| (a) ML-KEM + ML-DSA | m4fstack | 62,951 | 28,896 | 5,500 | 42.0 | 13.1 |
+| (b), (c) KEM-Auth (+ PQ-Frag) | clean | 29,337 | 28,896 | 10,200 | 47.7 | 14.9 |
+| (b), (c) KEM-Auth (+ PQ-Frag) | m4fstack | 39,147 | 28,896 | 2,676 | 38.5 | 12.0 |
+| (d) Full adaptive | clean | 37,933 | 28,896 | 21,248 | 61.2 | 19.1 |
+| (d) Full adaptive | m4fstack | 67,721 | 28,896 | 3,700 | 39.8 | 12.4 |
+
+- The peak stack is unchanged: guard hashing (SHAKE128 incremental) runs outside the
+  decapsulation call chain.
+- The transport structures are shared by all systems, so the guard state is counted for
+  (a) and (b) too, although RAW transfers never use it. A RAW-only build keeps the
+  Section 11.3 RAM figures; the guard costs a PQ-Frag node 3.3 KB of RAM and 3.2 KB of
+  flash.
+- Flash stays ≤ 18.8 % of every part. The portable-code signature baseline now needs
+  99.1 % of the CC2652R's RAM; KEM-Auth with the guard needs 47.7 %.
+
+---
+
+# Phase 4.6
+
+Phase 4.6 closes three remaining gaps.
+
+1. **Fragment-level DoS.** PQ-Frag now has a keyless guard against forged NACKs and block
+   injection (`docs/ARCHITECTURE.md`, Section 2.4). Experiment G evaluates it under an
+   active on-path adversary (Section 12).
+2. **Re-keying storm.** The adaptive controller gains congestion-aware admission control
+   (`docs/ARCHITECTURE.md`, Section 3.6). Experiment H evaluates it in the 20-node storm of
+   Section 10 (Section 13).
+3. **Corrected baselines.** Every Phase 4 table and figure now uses the MTU-safe
+   1152-byte RAW baselines (Section 2; Fig. 1–4 regenerated).
+
+Unit tests: `test_pqfrag` (215 checks, including forged-NACK floods, corrupted, out-of-order
+and look-ahead block injection, replay and a 200-seed fuzz), `test_controller` (4,006 checks,
+including the admission back-off bounds) and `test_handshake` (94 checks) all pass with
+`-Wall -Wextra -Wpedantic -Werror`.
+
+## 12. Active PQ-Frag DoS: Guard vs. No Guard (Experiment G)
+
+### 12.1 Setup
+
+- **Topology and runs:** 3-hop chain (4 motes), lossless links (PRR 1.0, so every failure
+  is caused by the attack), CSMA and TSCH, system (c) KEM-Auth + PQ-Frag at ML-KEM-512
+  with k = 2. 20 seeds × 3 handshakes per run (45 s apart, respecting the responder's INIT
+  rate limit), up to 2 restarts per handshake. 160 runs, all completed.
+- **Adversary:** node 3, the forwarder next to the initiator, compromised and on-path for
+  both directions (`src/node/pqcw-attack.c`, modes 4 + 8). For every PQ-Frag DATA block it
+  forwards, it injects, with the source address spoofed to the legitimate peer:
+  - a corrupted copy of the next block (index + 1, payload bit-flipped), sent ahead of the
+    genuine one (poisoning);
+  - on the last block of each round, 4 forged NACKs requesting every block, with the
+    observed round number and, for guarded transfers, the observed anchor echo (NACK flood).
+  This is the strongest injection an on-path node can do without dropping packets; a
+  dropping forwarder can always deny service and is out of scope.
+- **Scenarios:** unguarded PQ-Frag (Phase 4 wire format) and guarded PQ-Frag, each without
+  and with the attack (`guard 1` / `atk 12` serial commands; one firmware).
+- **Metrics:**
+  - HSR: both parties report `OK`.
+  - Honest application bytes: UDP payload sent by initiator and responder per handshake
+    attempt. The amplification factor divides it by the no-attack mean of the same
+    transport.
+  - Radio energy of the honest nodes 1, 2 and 4 (Section 1.3 model, background-corrected).
+  - Bytes injected by the adversary.
+- **Statistics:** Fisher exact (HSR) and Mann-Whitney U (bytes, energy), Holm-corrected over
+  the 18 tests of `summary_G_tests.csv`; 95 % Wilson / bootstrap CIs.
+
+### 12.2 Results (Fig. 9)
+
+| MAC | Scenario | HSR % [95 % CI] | Honest bytes / handshake | Amplification (mean, max) | Honest radio energy (mJ) | Injected bytes |
+|---|---|---|---:|---|---:|---:|
+| CSMA | no guard, no attack | 100 [94, 100] | 3,797 | 1.00 | 14.5 | – |
+| CSMA | no guard, attack | **0** [0, 6] | 17,411 | 4.59×, 7.78× | 62.8 | 16,874 |
+| CSMA | guard, no attack | 100 [94, 100] | 4,640 | 1.00 | 17.1 | – |
+| CSMA | guard, attack | **70.0** [57.5, 80.1] | 11,542 | 2.49×, 3.62× | 45.7 | 11,096 |
+| TSCH | no guard, no attack | 100 [94, 100] | 3,357 | 1.00 | 8.4 | – |
+| TSCH | no guard, attack | **0** [0, 6] | 20,329 | 6.06×, 10.95× | 39.9 | 19,862 |
+| TSCH | guard, no attack | 100 [94, 100] | 3,973 | 1.00 | 9.8 | – |
+| TSCH | guard, attack | **78.3** [66.4, 86.9] | 11,346 | 2.86×, 4.76× | 27.5 | 11,249 |
+
+**Without the guard the attack is total.**
+- Not one of 120 attacked handshakes completes. Poisoned look-ahead blocks are accepted
+  first, so the reassembled message is wrong, KEM-Auth's MAC check fails and the
+  handshake restarts. Forged full NACKs make the sender resend every block each round
+  until its round limit.
+- The honest nodes send 4.6× (CSMA) and 6.1× (TSCH) their normal bytes, up to 11×.
+
+**With the guard, 70 % (CSMA) and 78 % (TSCH) complete under the same attack.**
+- HSR: p_Holm = 4.4·10⁻¹⁷ (CSMA) and 2.9·10⁻²⁰ (TSCH) vs. no guard under attack.
+- Forged blocks never enter a message: on average 14.8 (CSMA) and 3.7 (TSCH) forged blocks
+  per handshake are rejected by the hash chain, and the pool resolves 5.5 conflicts per
+  handshake on CSMA. Across all 120 attacked guarded handshakes, KEM-Auth reported 0
+  processing errors (unguarded: 203 errors and 116 restarts), so no forged or corrupted
+  message reached the handshake layer.
+- Forged NACKs are contained: 4.5–9.0 per handshake are dropped as stale and 3.9–8.3
+  are merged into a running round. Once the budget is spent, retransmissions are clipped
+  to ⌈cnt / 4⌉ blocks per round (6.8–7.7 clipping events per handshake).
+- Amplification is bounded: honest bytes fall from 17.4 kB to 11.5 kB (CSMA,
+  p_Holm = 1.1·10⁻⁵, δ = −0.51) and from 20.3 kB to 11.3 kB (TSCH, p_Holm = 3.8·10⁻¹³,
+  δ = −0.80). The worst handshake reaches 3.6× (CSMA) and 4.8× (TSCH) instead of 7.8× and
+  11.0×. The attacker pays 0.60–0.62 extra honest bytes per injected byte (no guard:
+  0.74–0.83), so the attack is not an amplifier.
+- Honest radio energy drops by 27 % (CSMA, p_Holm = 1.4·10⁻³) and 31 % (TSCH,
+  p_Holm = 1.4·10⁻³).
+
+**Residual failures.** The remaining failures come from channel saturation, not from
+accepted forgeries.
+- The adversary's own traffic (≈ 11 kB per handshake, about one forged block per
+  genuine one) congests the 3-hop path and loses genuine blocks. Repair then runs into the
+  clipped budget and the 8-round limit.
+- On CSMA, all 18 failures are handshakes the responder never completed (M1 or M2 not
+  delivered before the deadline).
+- On TSCH, all 13 failed handshakes were completed by the responder: both parties derived
+  the session key, but the initiator never received the PQ-Frag ACK of M3 before its
+  deadline. The strict HSR definition counts them as failures.
+
+**Cost of the guard without attack.**
+- +22.2 % honest bytes (CSMA) and +18.4 % (TSCH), from 20 B per block and 4 B per NACK/ACK.
+- +18.6 % and +16.9 % honest radio energy (p_Holm ≤ 1.2·10⁻¹⁹).
+- Median latency +14.7 % (CSMA, 3.66 vs 3.19 s) and +14.5 % (TSCH, 10.8 vs 9.4 s).
+- HSR is unchanged (100 % in both).
+
+## 13. Re-keying Storm Mitigation: Admission Control (Experiment H)
+
+### 13.1 Setup
+
+- **Scenario:** the Experiment F storm (Section 10.1) unchanged: the same 20-mote layout,
+  UDGM RX 0.90, 32-byte readings every 15 s from all 19 sensors, and every sensor starting
+  its handshake at a uniform random offset within 30 s (CSMA) or 120 s (TSCH).
+- **Firmware:** Phase 4.6 mesh firmware (`*_mesh46.cooja`) with network-health counters:
+  RPL parent switches (`RPL_CALLBACK_PARENT_SWITCH`) and TSCH network leaves
+  (`TSCH_CALLBACK_LEAVING_NETWORK`, i.e. synchronisation losses), read at the phase
+  boundaries.
+- **Systems:** (a) 1152-byte RAW baseline, (c) KEM-Auth + PQ-Frag, (d) full adaptive
+  without admission control (identical to Experiment F) and (d) with admission control
+  (`adm 1`, Section 3.6 of `docs/ARCHITECTURE.md`). The guard is off, as in Experiment F.
+- **Admission control:** before a handshake start or restart, a sensor checks four
+  signals: no preferred parent or no TSCH association, parent link ETX > 2.0, fewer than
+  4 free queue buffers, and a parent switch within the last 60 s (CSMA) / 120 s (TSCH). If
+  any is set, it defers by a uniform random delay in [1, w] s with w = base · 2^attempts
+  (CSMA: base 8 s, cap 120 s; TSCH: base 30 s, cap 480 s). After a total deferral of
+  300 s (CSMA) / 900 s (TSCH) it starts regardless (forced admission).
+- **Measurement window:** the storm phase must cover window + maximum deferral +
+  handshake deadline. On CSMA the Experiment F limit (630 s) already equals this bound. On
+  TSCH it does not (1320 s < 1920 s): in a first set of TSCH admission runs, 62 of 190
+  handshakes were still pending when the phase ended. These runs were discarded and all 10
+  TSCH admission runs were repeated with a 2220 s limit (`H_ADM_EXTRA_S` in
+  `scripts/run_experiments.py`). Runs without admission resolve every handshake within
+  1020 s, so the limit does not affect them.
+- **Runs:** 10 seeds × 4 systems × 2 MACs = 80 runs, all completed; every handshake was
+  resolved (success or deadline/transport failure) within the storm phase.
+- **Metrics:** as in Section 10.1, plus RPL parent switches per sensor per 100 s of storm
+  (a rate, because admission lengthens the storm phase) and TSCH leaves per run. Latency
+  is measured from the actual handshake start, so it excludes the admission deferral.
+  Tests: Mann-Whitney U on per-run values, (d) + admission vs. (d), (a) and (c) for HSR,
+  storm and cool-down PDR, switch rate, TSCH leaves and energy; Holm over all 33 tests.
+
+### 13.2 Results (Fig. 10)
+
+`summary_H.csv`, `summary_H_tests.csv`, `H_runs.csv`, `H_nodes.csv`.
+
+| MAC | System | HSR % [95 % CI] | Median latency (s) | PDR storm % [95 % CI] | PDR cool-down % [95 % CI] | Parent switches / node / 100 s | TSCH leaves / run | Storm phase (s) | Extra energy / node (mJ) |
+|---|---|---|---:|---|---|---:|---:|---:|---:|
+| CSMA | (a) | 26.8 [21.0, 33.6] | 22.9 | 30.5 [27.0, 33.9] | 84.2 [78.4, 89.0] | 7.5 | – | 327 | 101 |
+| CSMA | (c) | 37.9 [31.3, 45.0] | 7.8 | 42.2 [34.0, 53.2] | 73.3 [62.0, 84.0] | 22.6 | – | 311 | 103 |
+| CSMA | (d) | 33.7 [27.3, 40.7] | 12.2 | 35.3 [31.0, 40.5] | 78.5 [68.6, 86.5] | 16.4 | – | 318 | 85 |
+| CSMA | (d) + admission | **55.8** [48.7, 62.7] | 8.0 | **62.2** [53.4, 70.7] | **96.0** [91.9, 99.1] | 15.3 | – | 561 | 116 |
+| TSCH | (a) | 21.1 [15.9, 27.4] | 267.2 | 20.0 [16.3, 24.0] | 19.8 [13.3, 26.3] | 0.92 | 25.8 | 1014 | 11.3 |
+| TSCH | (c) | 27.4 [21.5, 34.1] | 73.8 | 33.5 [26.9, 41.5] | 29.5 [24.2, 34.5] | 1.15 | 12.6 | 1016 | 13.5 |
+| TSCH | (d) | 20.5 [15.4, 26.8] | 76.1 | 26.1 [20.7, 32.6] | 23.4 [18.4, 29.4] | 0.90 | 17.2 | 1017 | 8.0 |
+| TSCH | (d) + admission | 19.5 [14.5, 25.7] | 31.0 | 31.5 [22.2, 42.9] | 26.8 [20.3, 33.6] | 0.61 | 16.7 | 1902 | 8.6 |
+
+Before the storm, background PDR is 100 % (CSMA) and 99.8 % (TSCH) in every cell. The
+firmware without admission reproduces all 60 Experiment F storm runs exactly (HSR and
+background PDR per seed, CSMA and TSCH), so the health counters do not perturb the network.
+
+**CSMA: admission control turns the storm into a partial recovery.**
+- HSR rises from 33.7 % to 55.8 % (vs. (d): p = 0.002, p_Holm = 0.061, δ = 0.81; vs. (a):
+  p_Holm = 0.0096, δ = 0.96). The gain comes from the deep subtree: depth-2 sensors
+  succeed in 90 % of handshakes (52.5 % without admission), depth 3 in 56.7 % (10 %),
+  depths 4–5 in 13–20 % (0–4 %).
+- Background traffic suffers much less. Storm PDR is 62.2 % vs. 35.3 % (p_Holm = 0.014,
+  δ = 0.94); vs. (a) 30.5 % (p_Holm = 0.006, δ = 1.0). PDR of the deep subtree
+  (depth ≥ 3) during the storm is 38.9 % vs. 6.4 %.
+- The network recovers: after re-keying PDR returns to 96.0 % (78.5 % without admission,
+  p_Holm = 0.049, δ = 0.84; (a): 84.2 %), and parent switches in the cool-down fall to
+  6.3 per run (10.9 for (d), 51.2 for (a)).
+- Handshakes no longer collapse at the transport layer. Without admission, 114 of 126
+  failed handshakes of (d) end in a PQ-Frag transmit failure and each sensor restarts
+  1.9 times on average; with admission, no handshake fails at the transport layer, restarts
+  drop to 0.08 per sensor and all 84 failures are deadline expiries of deep sensors.
+- Admission does not lower the parent-switch rate during the storm (15.3 vs. 16.4 per node
+  per 100 s, n.s.): it acts on the symptoms of congestion, and RPL keeps reacting to the
+  congestion that remains.
+- Cost: the storm phase lasts 561 s instead of 318 s. Each run defers 106 handshake starts
+  or restarts (184 s per sensor on average; 4 forced admissions). The 95th-percentile
+  latency of successful handshakes grows to 166 s (71 s), and the background-corrected
+  extra energy per node rises by 37 % (116 vs. 85 mJ, n.s.), because more handshakes run
+  to completion over a longer phase.
+
+**TSCH: admission control does not prevent the collapse.**
+- HSR is unchanged (19.5 % vs. 20.5 %, n.s.), and so are storm PDR (31.5 % vs. 26.1 %) and
+  cool-down PDR (26.8 % vs. 23.4 %). No HSR or PDR difference between any two TSCH
+  systems is significant after the Holm correction.
+- Admission is active: each run defers 118 starts or restarts (680 s per sensor on
+  average; 6.7 forced). It lowers the parent-switch rate by 32 % (0.61 vs. 0.90 per node
+  per 100 s; p_Holm = 0.0495, δ = −0.84) and the median latency of successful handshakes
+  from 76 s to 31 s.
+- But TSCH synchronisation is lost regardless: 12.6–25.8 leaves per run for every system,
+  16.7 with admission vs. 17.2 without (n.s.). After the last handshake has resolved,
+  background PDR stays at 20–30 % for all systems through the 300 s cool-down, i.e. the
+  network does not recover even without handshake load (as in Section 10).
+- Our interpretation: the signals are reactive. Handshakes started while the network is
+  still calm desynchronise nodes on the single shared cell of the 6TiSCH minimal schedule,
+  and once synchronisation is lost, deferring the remaining handshakes cannot restore it.
+  Preventing the TSCH collapse needs proactive pacing (a network-wide re-keying rate set
+  from the schedule capacity) or dedicated cells for bulk transfers (a scheduling
+  function); both are outside the scope of a per-node controller.

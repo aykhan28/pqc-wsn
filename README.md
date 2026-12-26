@@ -45,7 +45,7 @@ The workspace is fully self-contained:
 | [`docs/LITERATURE_MATRIX.md`](docs/LITERATURE_MATRIX.md) | Comparative literature matrix and synthesis of common bottlenecks |
 | [`docs/RESEARCH_PROPOSALS.md`](docs/RESEARCH_PROPOSALS.md) | Three ranked, gap-driven research proposals |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Unified cross-layer architecture: KEM-Auth, PQ-Frag, adaptive controller, experimental matrix |
-| [`docs/RESULTS.md`](docs/RESULTS.md) | Phase 4 evaluation (20-seed multi-hop matrix, statistics, success criteria) and Phase 4.5 (5-hop root cause, loss sweep, 20-node mesh, Cortex-M4 footprint) |
+| [`docs/RESULTS.md`](docs/RESULTS.md) | Phase 4 evaluation (20-seed multi-hop matrix, statistics, success criteria) Phase 4.5 (5-hop root cause, loss sweep, 20-node mesh, Cortex-M4 footprint) and Phase 4.6 (PQ-Frag DoS guard, re-keying admission control, baseline refresh) |
 
 Paper text extraction (PDFs in the git-ignored `papers/`, output to `logs/`):
 
@@ -123,6 +123,19 @@ python scripts/run_experiments.py parse D                 # also D2, E, Areg
 python scripts/analyze_phase45.py                          # CSVs, figures 6-8
 python scripts/diag_mesh.py                                # mesh diagnosis counters (Fdiag)
 python scripts/m4_footprint.py                             # Cortex-M4 flash / RAM / stack
+```
+
+Phase 4.6 (PQ-Frag guard, admission control, corrected baselines):
+
+```bash
+python scripts/run_experiments.py run A1152 --seeds 1-20  # (a)/(b) 1- and 3-hop cells, 1152-B RAW
+python scripts/run_experiments.py parse A1152             # Fig. 1-4 now use A1152 + D (d1152)
+python scripts/run_experiments.py build --fwset G         # PQ-Frag guard + DoS adversary (chain)
+python scripts/run_experiments.py build --fwset H         # mesh with counters + admission control
+python scripts/run_experiments.py run G --seeds 1-20      # Experiment G (active PQ-Frag DoS)
+python scripts/run_experiments.py run H --seeds 1-10      # Experiment H (storm mitigation)
+python scripts/analyze_results.py                          # refreshed Phase 4 statistics, fig1-5
+python scripts/analyze_phase46.py                          # CSVs, figures 9-10
 ```
 
 ## License

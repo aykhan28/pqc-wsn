@@ -14,6 +14,7 @@
 #include "../src/adaptive/controller.h"
 #include "../src/adaptive/policy.h"
 #include "../src/adaptive/ratelimit.h"
+#include "../src/adaptive/admission.h"
 #include "../src/crypto/hkdf.h"
 #include "check.h"
 
@@ -171,6 +172,71 @@ static void test_ratelimit(void) {
   CHECK_EQ(rl.dropped, 2, "dropped counter");
 }
 
+/* Congestion-aware admission control (Phase 4.6). */
+static void test_admission(void) {
+  pqcw_adm_cfg_t cfg;
+  pqcw_adm_t st;
+  pqcw_adm_in_t calm = { 1, 150, 8, 1000 }, in;
+  unsigned seed = 5, prev_max = 0;
+  pqcw_adm_cfg_default(&cfg, 0);
+  pqcw_adm_init(&st);
+
+  CHECK_EQ(pqcw_adm_signals(&cfg, &calm), 0, "calm network: no signal");
+  CHECK_EQ(pqcw_adm_check(&st, &cfg, &calm, 7), 0, "calm network admits immediately");
+  in = calm;
+  in.has_parent = 0;
+  CHECK_EQ(pqcw_adm_signals(&cfg, &in), PQCW_ADM_NO_PARENT, "no parent");
+  in = calm;
+  in.etx_x128 = 257;
+  CHECK_EQ(pqcw_adm_signals(&cfg, &in), PQCW_ADM_ETX, "ETX above 2.0");
+  in.etx_x128 = 256;
+  CHECK_EQ(pqcw_adm_signals(&cfg, &in), 0, "ETX exactly at the threshold is calm");
+  in = calm;
+  in.qfree = 3;
+  CHECK_EQ(pqcw_adm_signals(&cfg, &in), PQCW_ADM_QUEUE, "queue nearly full");
+  in = calm;
+  in.since_switch_s = 59;
+  CHECK_EQ(pqcw_adm_signals(&cfg, &in), PQCW_ADM_UNSTABLE, "recent parent switch");
+
+  /* Exponential back-off: windows 8, 16, 32, 64, 120, 120 ... s; total
+     deferral of one start bounded by max_defer_s, then forced admission. */
+  in = calm;
+  in.etx_x128 = 600;
+  for(int rep = 0; rep < 200; rep++) {
+    unsigned total = 0, n = 0, d;
+    pqcw_adm_init(&st);
+    while((d = pqcw_adm_check(&st, &cfg, &in, xs32(&seed))) != 0) {
+      unsigned w = 8u << (n < 15 ? n : 15);
+      w = w > 120 ? 120 : w;
+      CHECK(d >= 1 && d <= w, "deferral %u within window %u (attempt %u)", d, w, n);
+      total += d;
+      n++;
+      CHECK(n < 100, "terminates");
+      if(n >= 100) {
+        break;
+      }
+    }
+    CHECK(total <= cfg.max_defer_s, "total deferral %u <= max_defer_s", total);
+    CHECK_EQ(st.forced, 1, "admitted after the deferral cap");
+    prev_max = total > prev_max ? total : prev_max;
+  }
+  CHECK(prev_max == cfg.max_defer_s, "cap reached exactly when signals persist");
+
+  /* A calm check resets the window. */
+  pqcw_adm_init(&st);
+  pqcw_adm_check(&st, &cfg, &in, 1000);
+  pqcw_adm_check(&st, &cfg, &in, 1000);
+  CHECK_EQ(st.attempts, 2, "two deferrals");
+  CHECK_EQ(pqcw_adm_check(&st, &cfg, &calm, 1), 0, "calm admits");
+  CHECK(st.attempts == 0 && st.deferred_s == 0, "window and budget reset");
+  CHECK_EQ(st.deferrals, 2, "deferrals counted");
+
+  /* TSCH defaults are slower and longer. */
+  pqcw_adm_cfg_default(&cfg, 1);
+  CHECK(cfg.base_s == 30 && cfg.max_window_s == 480 && cfg.max_defer_s == 900,
+        "TSCH back-off parameters");
+}
+
 int main(void) {
   test_hysteresis();
   test_rejects_and_policy();
@@ -178,5 +244,6 @@ int main(void) {
   test_k_and_energy();
   test_policy_codec();
   test_ratelimit();
+  test_admission();
   return TEST_SUMMARY("test_controller");
 }

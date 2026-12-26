@@ -1,14 +1,14 @@
 criterion,value,met
-"#1 HSR gain >= 20 pp at 5 hops, PRR 0.85 (csma)","c-a +100 pp, c-b +100 pp",True
-"#1 p95 latency reduction >= 30 % at 5 hops, PRR 0.85 (csma)",baseline never succeeded,n/a (baseline HSR 0)
-"#1 energy reduction >= 30 % at 5 hops, PRR 0.85 (csma)",baseline never succeeded,n/a (baseline HSR 0)
-"#1 HSR gain >= 20 pp at 5 hops, PRR 0.85 (tsch)","c-a +100 pp, c-b +100 pp",True
-"#1 p95 latency reduction >= 30 % at 5 hops, PRR 0.85 (tsch)",baseline never succeeded,n/a (baseline HSR 0)
-"#1 energy reduction >= 30 % at 5 hops, PRR 0.85 (tsch)",baseline never succeeded,n/a (baseline HSR 0)
-#2 >= 40 % fewer bytes on air than ML-KEM + ML-DSA (b vs a),-48.2 .. -51.4 % over 8 cells where (a) succeeds,True
-#2 >= 30 % less energy per handshake (b vs a),-49.4 .. -56.1 % (eps = 0.2: -49.6 .. -57.2 %),True
-"(info, #2 metric) >= 40 % fewer bytes on air than ML-KEM + ML-DSA (c vs a)",-36.9 .. -41.9 % over 8 cells where (a) succeeds,False
-"(info, #2 metric) >= 30 % less energy per handshake (c vs a)",-21.3 .. -38.4 % (eps = 0.2: -22.0 .. -40.0 %),False
+"#1 HSR gain >= 20 pp at 5 hops, PRR 0.85 (csma)","c-a +0 pp, c-b +0 pp",False
+"#1 p95 latency reduction >= 30 % at 5 hops, PRR 0.85 (csma)",-45.7 %,True
+"#1 energy reduction >= 30 % at 5 hops, PRR 0.85 (csma)",-46.0 %,True
+"#1 HSR gain >= 20 pp at 5 hops, PRR 0.85 (tsch)","c-a +0 pp, c-b +0 pp",False
+"#1 p95 latency reduction >= 30 % at 5 hops, PRR 0.85 (tsch)",-64.7 %,True
+"#1 energy reduction >= 30 % at 5 hops, PRR 0.85 (tsch)",-39.6 %,True
+#2 >= 40 % fewer bytes on air than ML-KEM + ML-DSA (b vs a),-38.1 .. -53.0 % over 12 cells where (a) succeeds,False
+#2 >= 30 % less energy per handshake (b vs a),-40.0 .. -55.8 % (eps = 0.2: -40.2 .. -56.9 %),True
+"(info, #2 metric) >= 40 % fewer bytes on air than ML-KEM + ML-DSA (c vs a)",-30.9 .. -54.6 % over 12 cells where (a) succeeds,False
+"(info, #2 metric) >= 30 % less energy per handshake (c vs a)",-16.1 .. -46.0 % (eps = 0.2: -16.9 .. -46.1 %),False
 #2 all security lemmas proven,19/19 verified (Phase 3),True
 #3 >= 15 % longer lifetime than fixed Level 3 (handshake energy),+10.8 % (whole 15-handshake trace),False
 "#3 >= 15 % longer lifetime, low-budget regime only (handshakes the controller lowered)",+34.1 % (energy -25.4 %),True

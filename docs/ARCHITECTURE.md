@@ -262,8 +262,11 @@ frames once the header budget is taken into account.
 | Route-over forwarding: full reassembly at every hop | Contiki-NG 6LoWPAN design | Loss of one fragment on any hop discards the whole datagram; per-hop RAM for reassembly |
 
 Baseline systems (a) and (b) send each handshake message as a sequence of RAW datagrams of
-at most 1200 B UDP payload (6-byte PQ-Frag header + 1194 B of message, whole-message
-retransmission, Section 6, D3). Such a datagram needs 14 fragments, so the fair baseline
+at most 1152 B UDP payload (6-byte PQ-Frag header + 1146 B of message, whole-message
+retransmission, Section 6, D3). Phase 4 used 1200 B, which exceeds the 1280-byte IPv6 MTU
+from 5 hops on once the non-storing root inserts its 40-byte source routing header; the
+Phase 4.5 root-cause analysis (`docs/RESULTS.md`, Section 8) corrected it, and all
+reported baseline results use 1152 B (`PQF_RAW_MAX_DGRAM`, safe up to 10 hops). Such a datagram needs 14 fragments, so the fair baseline
 configuration uses `QUEUEBUF_CONF_NUM = 24` and `SICSLOWPAN_CONF_FRAGMENT_BUFFERS = 32`
 (stock: 8 and 12). The stock limit of 8 is reported as a separate observation: with it,
 no RAW handshake message can be sent at all. The resulting RAM increase is reported as a
@@ -283,7 +286,7 @@ PQ-Frag header, 6 bytes, at the start of every block:
 
 | Offset | Size | Field | Description |
 |---:|---:|---|---|
-| 0 | 1 | `type(4) \| flags(4)` | type: 1 DATA, 2 NACK, 3 ACK; flags: bit0 END_OF_ROUND (last block of the current round) |
+| 0 | 1 | `type(4) \| flags(4)` | type: 1 DATA, 2 NACK, 3 ACK; flags: bit0 END_OF_ROUND (last block of the current round), bit1 GUARD (guarded transfer, below) |
 | 1 | 2 | `session_id` | copied from the handshake header |
 | 3 | 1 | `msg_id(4) \| round(4)` | handshake message number, recovery round |
 | 4 | 1 | `block_idx` | 0 … `block_cnt − 1` |
@@ -313,6 +316,60 @@ stateDiagram-v2
 without progress) it sends NACK with the missing set, or ACK when complete. The reassembled
 message is passed to KEM-Auth, whose MACs authenticate the whole transcript. Forged blocks
 can only cause handshake failure (DoS), never key compromise.
+
+**Guard: keyless DoS protection (Phase 4.6, optional, `pqf_tx_start_guarded` /
+`pqf_rx_init_guarded`, flag bit1 GUARD)**
+
+Before the handshake completes there is no key, so PQ-Frag cannot authenticate blocks or
+feedback with a MAC. Unprotected, an on-path or blind adversary can (i) forge full-bitmap
+NACKs that make the sender retransmit the whole message every round until `R_max`, and
+(ii) inject corrupted look-ahead copies of blocks that the receiver accepts first, so the
+reassembled message is wrong and the handshake fails. The guard closes both with content
+chaining (after Hummen et al., 2013) and feedback rules; it adds 20 B to every DATA block
+and 4 B to every NACK/ACK.
+
+| Datagram | Layout |
+|---|---|
+| DATA | `hdr(6) \| anchor(8) \| link(8) \| len(2) \| bp(2) \| payload` |
+| NACK | `hdr(6) \| echo(4) \| bitmap_len(1) \| bitmap` |
+| ACK | `hdr(6) \| echo(4)` |
+
+- **Content chain.** `h_i = SHAKE128("PQF1" ‖ sid ‖ msg_id ‖ cnt ‖ i ‖ len ‖ bp ‖ link_i ‖
+  payload_i)[0..8)`, `link_i = h_{i+1}`, `h_cnt = 0`, `anchor = h_0`. The sender computes
+  the chain backwards before the first block. The receiver binds `(sid, msg_id, anchor,
+  len, bp)` to the first block and accepts block *i* only if its hash equals `h_i`, known
+  from the anchor (*i* = 0) or the verified block *i* − 1. A forged copy of a block whose
+  predecessor is verified is dropped on arrival, in any order.
+- **Unverified blocks.** A block whose predecessor is missing is stored tentatively. When
+  two versions of one unverified block arrive, the one consistent with (hash equal to the
+  link of) a stored version of its predecessor becomes primary, and the other is kept in a
+  pool of `PQF_GUARD_ALT` = 4 alternatives. Verification later picks the genuine version,
+  so one lost block plus forged look-ahead copies costs one block, not the rest of the
+  round.
+- **Session-bound feedback.** NACK and ACK echo the first 4 anchor bytes; an empty NACK is
+  not an ACK; malformed bitmaps are dropped.
+- **Freshness and rate.** A NACK opens a new round only if it answers the current,
+  completely sent round, and only once. Further NACKs of that round are merged into a
+  union and an intersection, so a forged sparse NACK cannot hide the receiver's request.
+  Each block is sent at most once per round. Any other NACK is dropped as stale.
+- **Amplification bound.** Requests are served in full while the retransmitted bytes stay
+  within `PQF_GUARD_RETX_FACTOR` = 2 × the first-round bytes. Beyond that budget, at most
+  `⌈cnt / 4⌉` blocks are sent per round: blocks in the intersection first, round-robin,
+  and untransmitted slots move to the latest intersection when a further NACK arrives.
+  Whatever the number of forged NACKs, a round never retransmits more than one message.
+- **Replay.** Blocks of the completed message are only re-ACKed. While a message is being
+  received, blocks of another message are dropped until `PQF_GUARD_SWITCH_BLOCKS` = 4
+  consecutive blocks of one other message arrive without progress (a genuine peer restart).
+- **Scope.** The guard is keyless. It stops blind injection, replay and order-independent
+  corruption, and it bounds the cost an on-path injector can impose. A forwarder that
+  drops or delays packets can always deny service and is out of scope; KEM-Auth's
+  transcript MACs still authenticate every completed handshake.
+
+Unit tests (`tests/test_pqfrag.c`) cover forged-NACK floods, bad feedback, corrupted-block
+injection, out-of-order poisoning, look-ahead poisoning with a lost block, replay and a
+200-seed fuzz with 10 % loss, 30 % poisoning and NACK floods (0 wrong messages, 200/200
+complete). Experiment G (`docs/RESULTS.md`, Section 12) measures the guard against an
+active on-path adversary in Cooja.
 
 **MAC-layer integration**
 
@@ -426,6 +483,34 @@ in the system, rare). Epochs are monotonic; a node refuses an older epoch.
   Jamming that inflates ETX lowers `k` and may lower `Le`, but never below `L_floor`.
   Forged context cannot be injected, because all controller inputs are local measurements.
 
+### 3.6 Congestion-Aware Re-Keying Admission (Phase 4.6, `src/adaptive/admission.c`)
+
+Phase 4.5 showed that a near-simultaneous re-keying storm in a 20-node mesh drives link
+ETX above 4, makes MRHOF discard parents and detaches the deep subtree (`docs/RESULTS.md`,
+Section 10.3). Before a node starts or restarts a handshake, the admission check looks for
+local precursors of that collapse:
+
+| Signal | Condition (defaults) |
+|---|---|
+| no route | no RPL preferred parent, or TSCH not associated |
+| link quality | ETX to the preferred parent > 2.0 (`etx_max`) |
+| relay load | fewer than 4 free queue buffers (`qfree_min`) |
+| instability | last parent switch less than 60 s (CSMA) / 120 s (TSCH) ago |
+
+If any signal is present, the start is deferred by a uniform random delay in `[1, w]` s.
+The window `w = base · 2^attempts` (base 8 s CSMA / 30 s TSCH) is capped at 120 s / 480 s.
+A calm check admits immediately and resets the window. After a total deferral of 300 s /
+900 s the start is admitted anyway, so the delay is bounded and the handshake deadline
+still applies. The check is a pure function of local measurements: RPL-Lite parent and
+link-stats ETX, `queuebuf_numfree()`, a parent-switch callback and `tsch_is_associated`.
+A forged packet cannot trigger it any more than it can inflate ETX (Section 3.5); jamming
+can delay re-keying by at most `max_defer`. Unit tests are in `tests/test_controller.c`;
+Experiment H (`docs/RESULTS.md`, Section 13) evaluates it in the 20-node storm: on CSMA it
+raises the storm HSR from 34 % to 56 % and background PDR from 35 % to 62 % at the cost of
+a 1.8× longer re-keying phase. On TSCH it does not help, because the signals are reactive and
+synchronisation, once lost on the minimal schedule, is not restored by deferral; TSCH needs
+proactive, schedule-aware pacing instead.
+
 ---
 
 ## 4. Experimental Matrix & Metrics
@@ -495,7 +580,7 @@ the same transport as (a), to quantify the migration cost.
 |---|---|---|---|
 | D1 | PQ-Frag location | UDP layer (application/transport adaptation). `sicslowpan.c` is not modified. | Keeps the Contiki-NG core pristine and reproducible; the same engine runs natively in unit tests |
 | D2 | Baseline queue size | Main comparison with `QUEUEBUF_CONF_NUM = 24` and 32 fragment buffers for (a)/(b); the stock value of 8 is documented as a hard limit (Section 2.3) | Fair baseline: the comparison measures transport behaviour, not a trivially undersized queue |
-| D3 | RAW datagram size | ≤ 1200 B UDP payload; IPv6 buffer and link MTU stay at the 1280 B default | RPL-Lite refuses to add its extension headers beyond `UIP_LINK_MTU` (`rpl-ext-header.c:406,556`): with 1232 B payloads every full datagram was dropped at the source (observed in Cooja). 1200 B leaves 32 B for the RPI/SRH |
+| D3 | RAW datagram size | ≤ 1152 B UDP payload (Phase 4.5 correction; Phase 4: 1200 B); IPv6 buffer and link MTU stay at the 1280 B default | RPL-Lite refuses to add its extension headers beyond `UIP_LINK_MTU` (`rpl-ext-header.c:406,556`): with 1232 B payloads every full datagram was dropped at the source (observed in Cooja). 1200 B leaves only 32 B, enough for the SRH up to 4 hops; 1152 B leaves 80 B, enough up to 10 hops (SRH = 8 + (h − 1)(16 − CmprI) B) |
 | D4 | `cpu_busy` gating | Crypto time is simulated at the protocol layer only: after each handshake step, the charged pqm4 cycles become an Energest `CRYPTO` interval and a protocol-level wait (64 MHz, ε = 0). Incoming blocks are still received and acknowledged by the MAC and PQ-Frag; complete messages are queued until the wait ends | Deterministic, and does not distort the MAC/TSCH slot timing of forwarding traffic; models an MCU whose radio is handled by DMA/interrupts |
 | D5 | Responder load | Per-peer and total rate limiter on KA_INIT (8 peer slots, window 60 s, `rate_max` per peer from Π) before any decapsulation; a single handshake context at the responder | Bounds the decapsulation work an attacker can trigger; multi-SN contention is a Phase 4 factor |
 | D6 | KEM binding in Tamarin | Idealized equational KEM, honest decapsulation by pattern matching (Section 1.6); the context `ctx` binds `H(pk_I)`, `H(pk_R)`, both identities, the suite and `D_Π` into every key derivation | Explicit binding of public keys and identities makes the protocol independent of the KEM's own binding properties (MAL-BIND-K-PK/CT) |

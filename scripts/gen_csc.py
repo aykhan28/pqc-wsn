@@ -58,6 +58,7 @@ var INIT = N;
 var ATK = {atk_node};
 var initCmds = {init_cmds};
 var atkCmds = {atk_cmds};
+var allCmds = {all_cmds};
 var booted = 0;
 var lastSeq = -1;
 var allDone = false;
@@ -90,6 +91,7 @@ while(true) {{
   if(msg.indexOf('PQCW_BOOT') == 0) {{
     booted++;
     if(booted == N) {{
+      for(var a = 0; a < allCmds.length; a++) sendAll(allCmds[a]);
       for(var i = 0; i < initCmds.length; i++) sendTo(INIT, initCmds[i]);
       for(var j = 0; j < atkCmds.length; j++) sendTo(ATK, atkCmds[j]);
     }}
@@ -181,7 +183,8 @@ def build(a):
     prr_js = "{" + ", ".join('"%d": %s' % (k, v) for k, v in sorted(prr_map.items())) + "}"
     script = SCRIPT.format(timeout_ms=a.timeout_s * 1000, nodes=nodes, atk_node=atk_node,
                            prr_map=prr_js, log_all="true" if a.log_all else "false",
-                           init_cmds=js_list(init_cmds), atk_cmds=js_list(atk_cmds))
+                           init_cmds=js_list(init_cmds), atk_cmds=js_list(atk_cmds),
+                           all_cmds=js_list(a.all_cmd or []))
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <simconf version="2022112801">
   <simulation>
@@ -324,8 +327,8 @@ def build_mesh(a):
       </mote>""")
     ifaces = "\n".join(f"      <moteinterface>{x}</moteinterface>" for x in INTERFACES)
     sensor_cmds = ["init", f"stab {a.stab}", "hold", "rtx", f"restart {a.mesh_restarts}",
-                   f"bg {a.bg_period}"]
-    root_cmds = [f"rl {a.mesh_rl}"]
+                   f"bg {a.bg_period}"] + list(a.all_cmd or [])
+    root_cmds = [f"rl {a.mesh_rl}"] + list(a.all_cmd or [])
     script = MESH_SCRIPT.format(
         timeout_ms=a.timeout_s * 1000, nodes=n, sensor_cmds=js_list(sensor_cmds),
         root_cmds=js_list(root_cmds), join_max_ms=a.join_max_s * 1000,
@@ -376,6 +379,8 @@ def main():
     p.add_argument("--stab", type=int, default=30, help="stabilisation delay (s)")
     p.add_argument("--init-cmd", action="append", help="extra serial command for the initiator")
     p.add_argument("--atk-cmd", action="append", help="serial command for the adversary node")
+    p.add_argument("--all-cmd", action="append",
+                   help="serial command for every node, sent first (e.g. guard 1, adm 1)")
     p.add_argument("--prr-schedule", help="per-link PRR from handshake seq on, e.g. 0:1.0,5:0.9")
     p.add_argument("--timeout-s", type=int, default=1800)
     p.add_argument("--log-all", action="store_true",

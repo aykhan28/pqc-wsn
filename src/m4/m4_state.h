@@ -4,6 +4,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "adaptive/admission.h"
 #include "adaptive/controller.h"
 #include "adaptive/policy.h"
 #include "adaptive/ratelimit.h"
@@ -17,6 +18,8 @@
 extern pqcw_policy_t m4_policy;
 extern pqcw_ctrl_t m4_ctrl;
 extern pqcw_rl_t m4_rl;
+extern pqcw_adm_cfg_t m4_adm_cfg;
+extern pqcw_adm_t m4_adm;
 extern pqcw_hs_t m4_hs;
 extern uint8_t m4_own_sk[M4_SK_MAX];
 extern uint8_t m4_own_pk[M4_PK_MAX];

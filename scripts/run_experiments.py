@@ -81,9 +81,9 @@ MESH_T = {"csma": dict(join_max=600, warm=180, cool=180, deadline=300, margin=30
 MESH_WINDOWS = {"csma": {"storm": 30, "stagger": 300}, "tsch": {"storm": 120}}
 
 
-def mesh_timing(mac, window):
+def mesh_timing(mac, window, extra=0):
     t = dict(MESH_T[mac], window=window)
-    t["storm_max"] = window + t["deadline"] + t["margin"]
+    t["storm_max"] = window + t["deadline"] + t["margin"] + extra
     t["timeout"] = t["join_max"] + t["warm"] + t["storm_max"] + t["cool"] + 120
     return t
 MESH_RX = 0.90
@@ -91,6 +91,30 @@ MESH_WALL_S = {"csma": 3600, "tsch": 4 * 3600}  # 20 motes: wall-clock limit per
 F_TSCH_SEEDS = 10
 # Experiment E: per-link PRR sweep at 3 hops.
 E_PRRS = [1.0, 0.95, 0.90, 0.85, 0.75, 0.70]
+
+# Phase 4.6. Experiment G: active PQ-Frag DoS (forged NACK flood + poisoned
+# look-ahead blocks from the on-path forwarder next to the initiator) against
+# unguarded and guarded PQ-Frag, 3 hops, lossless links, 3 handshakes per run
+# (the gap respects the responder's 2-per-peer-per-60-s INIT rate limit).
+G_SEEDS = 20
+G_REKEYS, G_GAP_S = 3, 45
+G_SIM_TIMEOUT = {"csma": 1800, "tsch": 3600}
+G_SCENARIOS = (("plain", 0, 0), ("plain_atk", 0, 12), ("guard", 1, 0), ("guard_atk", 1, 12))
+# Experiment H: the Experiment F storm with network-health counters, (d) also
+# with congestion-aware admission control ("adm 1").
+H_RUNS = (("baseline_sig", 0), ("kem_auth_pqfrag", 0), ("full_adaptive", 0),
+          ("full_adaptive", 1))
+# Admission control may defer a handshake by up to max_defer_s (src/adaptive/admission.c:
+# 300 s CSMA, 900 s TSCH) before its deadline starts. The storm phase must cover
+# window + max_defer + deadline. On CSMA the default storm_max (window + deadline +
+# 300 s margin = 630 s) already equals that bound; on TSCH (1320 s < 1920 s) the
+# admission runs get the missing 900 s. Runs without admission resolve every handshake
+# within ~1020 s, so their storm phase never reaches either limit.
+H_ADM_EXTRA_S = {"csma": 0, "tsch": 900}
+H_SEEDS = 10
+# Firmware sets built from the Phase 4.6 sources keep their own names, so the
+# Phase 4 / 4.5 firmware stays reproducible.
+FW_SUFFIX = {"F": "_mesh", "Fdiag": "_mesh", "G": "_p46", "H": "_mesh46"}
 
 
 # --------------------------------------------------------------------------
@@ -131,6 +155,10 @@ def fw_variants(fwset):
         v = [(s, m, "stock", 0, D2_DGRAM) for s in RAW_SYSTEMS for m in MACS]
     elif fwset == "F":
         v = [(s, m, "fair", 0, MESH_DGRAM[s]) for s in F_SYSTEMS for m in MACS]
+    elif fwset == "G":
+        v = [("kem_auth_pqfrag", m, "fair", 0, 0) for m in MACS]
+    elif fwset == "H":
+        v = [(s, m, "fair", 0, MESH_DGRAM[s]) for s in F_SYSTEMS for m in MACS]
     elif fwset == "Fdiag":
         # Mesh firmware with uIP statistics and RPL/6LoWPAN INFO logs (Section 10 diagnosis).
         v = [(s, "csma", "fair", 1, MESH_DGRAM[s]) for s in F_SYSTEMS]
@@ -150,13 +178,13 @@ def build_firmware(fwset="base"):
                f"PQCW_MAC={m}", f"PQCW_QBUF={q}", f"PQCW_DIAG={diag}"]
         if dgram:
             cmd.append(f"PQCW_RAW_DGRAM={dgram}")
-        if fwset.startswith("F"):
+        if fwset.startswith("F") or fwset == "H":
             cmd.append("PQCW_MESH=1")
         r = subprocess.run(cmd, cwd=node, stdout=log, stderr=log)
         if r.returncode != 0:
             sys.exit(f"firmware build failed: {s} {m} {q} (logs/fw_build_{fwset}.log)")
         dst = os.path.join(FW_DIR, fw_name(s, m, q, diag, dgram)
-                           + (MESH_SUFFIX if fwset.startswith("F") else "") + ".cooja")
+                           + FW_SUFFIX.get(fwset, "") + ".cooja")
         os.replace(os.path.join(node, "build", "cooja", "pqc-node.cooja"), dst)
         print("built", os.path.relpath(dst, ROOT))
 
@@ -199,6 +227,18 @@ def matrix(exp, seeds):
                                 init_cmds=[f"rekey {ADAPT_REKEYS} {ADAPT_GAP_S}",
                                            f"batt {ADAPT_BATT_E0_J} {ADAPT_BATT_STEP_J}"] + extra,
                                 prr_schedule=ADAPT_PRR_SCHEDULE, timeout=ADAPT_SIM_TIMEOUT))
+    elif exp == "A1152":
+        # Experiment A cells of the RAW baselines (a, b) with the MTU-safe 1152-byte
+        # datagram (Phase 4.6). The 5-hop cells are experiment D (scenario d1152).
+        for seed in seeds:
+            for mac in MACS:
+                for hops in HOPS:
+                    if hops == 5:
+                        continue
+                    for prr in PRRS:
+                        for s in RAW_SYSTEMS:
+                            jobs.append(job("A1152", "d1152", s, mac, hops, prr, seed,
+                                            dgram=1152))
     elif exp == "Ddiag":
         # Root-cause diagnosis: 5 hops, lossless, verbose RPL/6LoWPAN logs.
         for seed in seeds:
@@ -255,6 +295,35 @@ def matrix(exp, seeds):
                                     dgram=D2_DGRAM))
                     jobs.append(job("D2", f"s{D2_DGRAM}", s, mac, 5, 0.85, seed, qbuf="stock",
                                     dgram=D2_DGRAM))
+    elif exp == "G":
+        for seed in seeds:
+            if seed > G_SEEDS:
+                continue
+            for mac in MACS:
+                for scen, guard, atk in G_SCENARIOS:
+                    j = job("G", scen, "kem_auth_pqfrag", mac, 3, 1.0, seed,
+                            init_cmds=["restart 2", f"rekey {G_REKEYS} {G_GAP_S}"],
+                            atk_cmds=[f"atk {atk}"] if atk else [],
+                            timeout=G_SIM_TIMEOUT[mac])
+                    j.update(fwsfx="_p46", all_cmds=[f"guard {guard}"] if guard else [])
+                    jobs.append(j)
+    elif exp == "H":
+        for seed in seeds:
+            if seed > H_SEEDS:
+                continue
+            for mac in MACS:
+                scen = "storm"
+                win = MESH_WINDOWS[mac][scen]
+                for s, adm in H_RUNS:
+                    extra = H_ADM_EXTRA_S[mac] if adm else 0
+                    t = mesh_timing(mac, win, extra)
+                    tag = s + ("_adm" if adm else "")
+                    j = job("H", scen, s, mac, 0, MESH_RX, seed, dgram=MESH_DGRAM[s],
+                            timeout=t["timeout"])
+                    j.update(name=f"{scen}_{tag}_{mac}_s{seed}", mesh=True, heap="768M",
+                             window=win, wall=MESH_WALL_S[mac], fwsfx="_mesh46",
+                             all_cmds=["adm 1"] if adm else [], adm=adm, storm_extra=extra)
+                    jobs.append(j)
     elif exp == "E":
         for seed in seeds:
             for mac in MACS:
@@ -273,15 +342,15 @@ def run_one(j, mem_max):
     done = os.path.join(rd, "result.txt")
     if os.path.exists(done):
         return j["name"], open(done).read().strip(), 0.0
+    sfx = j.get("fwsfx", MESH_SUFFIX if j.get("mesh") else "")
     fw = os.path.join(FW_DIR, fw_name(j["system"], j["mac"], j["qbuf"], j.get("diag", 0),
-                                      j.get("dgram", 0)) + (MESH_SUFFIX if j.get("mesh") else "")
-                      + ".cooja")
+                                      j.get("dgram", 0)) + sfx + ".cooja")
     gen = [PY, os.path.join(ROOT, "scripts", "gen_csc.py"), "--firmware", fw,
            "--hops", str(j["hops"]), "--link-prr", str(j["prr"]), "--stab", str(STAB[j["mac"]]),
            "--timeout-s", str(j["timeout"]), "--title", j["name"],
            "-o", os.path.join(rd, "sim.csc")]
     if j.get("mesh"):
-        t = mesh_timing(j["mac"], j["window"])
+        t = mesh_timing(j["mac"], j["window"], j.get("storm_extra", 0))
         gen += ["--mesh", "--mesh-rx", str(MESH_RX), "--join-max-s", str(t["join_max"]),
                 "--warm-s", str(t["warm"]), "--window-s", str(t["window"]),
                 "--storm-max-s", str(t["storm_max"]), "--cool-s", str(t["cool"])]
@@ -289,6 +358,8 @@ def run_one(j, mem_max):
         gen += ["--init-cmd", c]
     for c in j["atk_cmds"]:
         gen += ["--atk-cmd", c]
+    for c in j.get("all_cmds", ()):
+        gen += ["--all-cmd", c]
     if j["prr_schedule"]:
         gen += ["--prr-schedule", j["prr_schedule"]]
     if j.get("diag"):
@@ -373,15 +444,16 @@ def mem_watchdog(stop):
         stop.wait(2.0)
 
 
-def run(exp, seeds, workers, mem_max, macs=None):
+def run(exp, seeds, workers, mem_max, macs=None, match=None):
     global USE_SYSTEMD
     USE_SYSTEMD = _have_systemd_user()
     stop = threading.Event()
     threading.Thread(target=mem_watchdog, args=(stop,), daemon=True).start()
-    jobs = [j for j in matrix(exp, seeds) if macs is None or j["mac"] in macs]
+    jobs = [j for j in matrix(exp, seeds) if (macs is None or j["mac"] in macs)
+            and (match is None or match in j["name"])]
     t0 = time.time()
     n_ok = n_fail = 0
-    status = os.path.join(ROOT, "logs", f"run_{exp}.status")
+    status = os.path.join(ROOT, "logs", f"run_{exp}{'_' + match if match else ''}.status")
     with open(status, "w") as st, cf.ThreadPoolExecutor(max_workers=workers) as ex:
         futs = [ex.submit(run_one, j, mem_max) for j in jobs]
         for i, f in enumerate(cf.as_completed(futs), 1):
@@ -532,19 +604,20 @@ def seed_range(s):
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("action", choices=["build", "run", "parse"])
-    p.add_argument("exp", nargs="?", choices=["A", "B", "C", "pilot", "Ddiag", "D", "D2", "E", "Areg",
+    p.add_argument("exp", nargs="?", choices=["A", "B", "C", "pilot", "Ddiag", "D", "D2", "E", "Areg", "A1152", "G", "H",
                                             "F", "Fdiag"])
-    p.add_argument("--fwset", default="base", help="firmware set to build: base, D, D2, F or Fdiag")
+    p.add_argument("--fwset", default="base", help="firmware set to build: base, D, D2, F, Fdiag, G or H")
     p.add_argument("--seeds", default="1-20")
     p.add_argument("--workers", type=int, default=5)
     p.add_argument("--mem-max", default="1200M")
     p.add_argument("--macs", help="comma-separated MAC filter, e.g. csma")
+    p.add_argument("--match", help="run only jobs whose name contains this substring")
     a = p.parse_args()
     if a.action == "build":
         build_firmware(a.fwset)
     elif a.action == "run":
         run(a.exp, seed_range(a.seeds), a.workers, a.mem_max,
-            a.macs.split(",") if a.macs else None)
+            a.macs.split(",") if a.macs else None, a.match)
     else:
         parse(a.exp)
 

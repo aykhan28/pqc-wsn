@@ -105,6 +105,13 @@ int main(void) {
   in.rssi_dbm = -70;
   pqcw_ctrl_decide(&m4_ctrl, &in, &out);
   m4_sink += pqcw_ctrl_on_reject(&m4_ctrl, out.level, 1u) + pqcw_rl_allow(&m4_rl, ID_I, 1u);
+  {
+    /* Re-keying admission check (Phase 4.6). */
+    pqcw_adm_in_t ai = {1u, 300u, 2u, 10u};
+    pqcw_adm_cfg_default(&m4_adm_cfg, 0);
+    pqcw_adm_init(&m4_adm);
+    m4_sink += pqcw_adm_check(&m4_adm, &m4_adm_cfg, &ai, (uint32_t)m4_sink);
+  }
   for(int l = PQCW_L512; l <= PQCW_L1024; l++) {
     handshake(PQCW_PROTO_KEM_AUTH, (pqcw_level_t)l);
   }

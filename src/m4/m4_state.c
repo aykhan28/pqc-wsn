@@ -9,6 +9,8 @@
 pqcw_policy_t m4_policy;
 pqcw_ctrl_t m4_ctrl;
 pqcw_rl_t m4_rl;
+pqcw_adm_cfg_t m4_adm_cfg;
+pqcw_adm_t m4_adm;
 pqcw_hs_t m4_hs;
 uint8_t m4_own_sk[M4_SK_MAX];
 uint8_t m4_own_pk[M4_PK_MAX];

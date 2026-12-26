@@ -41,6 +41,7 @@
 #include "sys/energest.h"
 #include "sys/node-id.h"
 
+#include "adaptive/admission.h"
 #include "adaptive/controller.h"
 #include "adaptive/policy.h"
 #include "adaptive/ratelimit.h"
@@ -50,6 +51,10 @@
 #include "pqcw-attack.h"
 #include "pqcw-telemetry.h"
 #include "transport/pqfrag.h"
+#if PQCW_TSCH
+#include "net/mac/tsch/tsch.h"
+#include "net/mac/tsch/tsch-rpl.h"
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Experiment parameters                                                */
@@ -107,6 +112,19 @@ static uint16_t msg_in_len;
 
 static uint8_t dgram[PQF_MAX_DGRAM];
 static uint8_t fbuf[64];
+
+/* Phase 4.6 runtime options (serial commands; off by default, so that the
+   Phase 4 / 4.5 behaviour is unchanged): PQ-Frag guard (pqfrag.h) and
+   congestion-aware admission control (adaptive/admission.h). */
+static uint8_t guard_on, adm_on;
+static pqcw_adm_cfg_t adm_cfg;
+static pqcw_adm_t adm;
+/* Network health counters (RPL parent switches, TSCH leaves). */
+static uint32_t net_psw, net_leave;
+static clock_time_t net_last_switch;
+/* Guard counters accumulated over finished transfers. */
+static uint32_t g_fb_auth, g_fb_replay, g_fb_merged, g_fb_clipped;
+static uint32_t g_rx_forged, g_rx_foreign, g_rx_evicted, g_rx_conflicts, g_rx_pooled;
 static uint8_t next_msg_id = 1;
 static uint8_t k_span = PQCW_CFG_K;
 
@@ -258,6 +276,108 @@ static void report_hs(const char *status) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Network health and guard counters (Phase 4.6)                        */
+/* ------------------------------------------------------------------ */
+/* RPL_CALLBACK_PARENT_SWITCH / TSCH_CALLBACK_LEAVING_NETWORK (project-conf.h):
+   count the events, then run the default TSCH handlers. */
+void pqcw_net_parent_switch(rpl_nbr_t *old, rpl_nbr_t *new) {
+  net_psw++;
+  net_last_switch = clock_time();
+#if PQCW_TSCH
+  tsch_rpl_callback_parent_switch(old, new);
+#else
+  (void)old;
+  (void)new;
+#endif
+}
+
+#if PQCW_TSCH
+void pqcw_net_tsch_leave(void) {
+  net_leave++;
+  tsch_rpl_callback_leaving_network();
+}
+#endif
+
+static void rx_init(sess_t *x) {
+  pqf_mode_t m = PQCW_CFG_SELECTIVE ? PQF_MODE_SELECTIVE : PQF_MODE_RAW;
+  if(guard_on && PQCW_CFG_SELECTIVE) {
+    pqf_rx_init_guarded(&x->rx, m);
+  } else {
+    pqf_rx_init(&x->rx, m);
+  }
+}
+
+static void guard_accum_tx(const pqf_tx_t *t) {
+  g_fb_auth += t->fb_drop_auth;
+  g_fb_replay += t->fb_drop_replay;
+  g_fb_merged += t->fb_merged;
+  g_fb_clipped += t->fb_clipped;
+}
+
+static void guard_accum_rx(const pqf_rx_t *r) {
+  g_rx_forged += r->drop_forged;
+  g_rx_foreign += r->drop_foreign;
+  g_rx_evicted += r->evicted;
+  g_rx_conflicts += r->conflicts;
+  g_rx_pooled += r->pooled;
+}
+
+/* Totals including live transfers. */
+static void guard_print(const char *tag) {
+  uint32_t a = g_fb_auth, rp = g_fb_replay, m = g_fb_merged, c = g_fb_clipped;
+  uint32_t f = g_rx_forged, fo = g_rx_foreign, e = g_rx_evicted, cf = g_rx_conflicts;
+  uint32_t pl = g_rx_pooled;
+  for(unsigned i = 0; i < PQCW_RESP_SLOTS; i++) {
+    a += sess[i].tx.fb_drop_auth;
+    rp += sess[i].tx.fb_drop_replay;
+    m += sess[i].tx.fb_merged;
+    c += sess[i].tx.fb_clipped;
+    f += sess[i].rx.drop_forged;
+    fo += sess[i].rx.drop_foreign;
+    e += sess[i].rx.evicted;
+    cf += sess[i].rx.conflicts;
+    pl += sess[i].rx.pooled;
+  }
+  printf("PQCW_GUARD id=%u tag=%s on=%u fb_auth=%lu fb_replay=%lu fb_merged=%lu fb_clipped=%lu"
+         " rx_forged=%lu rx_foreign=%lu rx_evicted=%lu rx_conflicts=%lu rx_pooled=%lu\n", node_id,
+         tag, guard_on, (unsigned long)a, (unsigned long)rp, (unsigned long)m, (unsigned long)c,
+         (unsigned long)f, (unsigned long)fo, (unsigned long)e, (unsigned long)cf,
+         (unsigned long)pl);
+}
+
+/* Admission-control inputs from RPL-Lite, link-stats, queuebuf and TSCH. */
+static void adm_input(pqcw_adm_in_t *in) {
+  const struct link_stats *ls = NULL;
+  in->has_parent = curr_instance.used && curr_instance.dag.preferred_parent != NULL;
+#if PQCW_TSCH
+  in->has_parent = in->has_parent && tsch_is_associated;
+#endif
+  if(in->has_parent) {
+    ls = link_stats_from_lladdr(rpl_neighbor_get_lladdr(curr_instance.dag.preferred_parent));
+  }
+  in->etx_x128 = (ls && ls->etx) ? ls->etx : LINK_STATS_ETX_DIVISOR;
+  in->qfree = (uint8_t)queuebuf_numfree();
+  in->since_switch_s = (uint32_t)((clock_time() - net_last_switch) / CLOCK_SECOND);
+}
+
+/* 0: start now; else seconds to wait (and logs the deferral). */
+static uint16_t adm_gate(const char *what) {
+  pqcw_adm_in_t in;
+  uint16_t d;
+  if(!adm_on) {
+    return 0;
+  }
+  adm_input(&in);
+  d = pqcw_adm_check(&adm, &adm_cfg, &in, ((uint32_t)random_rand() << 16) | random_rand());
+  if(d) {
+    printf("PQCW_ADM id=%u what=%s defer_s=%u reasons=%u etx_x128=%u qfree=%u since_sw=%lu\n",
+           node_id, what, d, adm.last_reasons, in.etx_x128, in.qfree,
+           (unsigned long)in.since_switch_s);
+  }
+  return d;
+}
+
+/* ------------------------------------------------------------------ */
 /* Transport                                                            */
 /* ------------------------------------------------------------------ */
 static uint8_t frames_per_block(void) {
@@ -284,9 +404,20 @@ static void feedback_out(const uint8_t *buf, size_t len) {
 static void tx_start(void) {
   uint16_t bp = PQCW_CFG_SELECTIVE ? pqf_block_payload(k_span, AVAIL, HC_RESERVE)
                                    : pqf_block_payload(0, AVAIL, HC_RESERVE);
+  int r;
   etimer_stop(&S->rto_et);
-  if(pqf_tx_start(&S->tx, PQCW_CFG_SELECTIVE ? PQF_MODE_SELECTIVE : PQF_MODE_RAW, S->hs.session_id,
-                  next_msg_id, S->hs_out, (uint16_t)S->hs_out_len, bp, MAX_ROUNDS) != 0) {
+  guard_accum_tx(&S->tx);
+  if(guard_on && PQCW_CFG_SELECTIVE) {
+    /* Same k frames per block: the guard extension comes out of the payload. */
+    r = pqf_tx_start_guarded(&S->tx, PQF_MODE_SELECTIVE, S->hs.session_id, next_msg_id,
+                             S->hs_out, (uint16_t)S->hs_out_len,
+                             (uint16_t)(bp - PQF_GUARD_EXT), MAX_ROUNDS);
+  } else {
+    r = pqf_tx_start(&S->tx, PQCW_CFG_SELECTIVE ? PQF_MODE_SELECTIVE : PQF_MODE_RAW,
+                     S->hs.session_id, next_msg_id, S->hs_out, (uint16_t)S->hs_out_len, bp,
+                     MAX_ROUNDS);
+  }
+  if(r != 0) {
     printf("PQCW_ERR id=%u tx_start len=%u\n", node_id, (unsigned)S->hs_out_len);
     return;
   }
@@ -339,7 +470,9 @@ static sess_t *slot_for(const uip_ipaddr_t *addr, int may_alloc) {
   f->have_peer = 1;
   f->done_at = 0;
   f->hs_finished = 0;
-  pqf_rx_init(&f->rx, PQCW_CFG_SELECTIVE ? PQF_MODE_SELECTIVE : PQF_MODE_RAW);
+  guard_accum_rx(&f->rx);
+  guard_accum_tx(&f->tx);
+  rx_init(f);
   memset(&f->tx, 0, sizeof(f->tx));
   S = f;
   hs_setup();
@@ -458,6 +591,9 @@ static void finish_session(const char *status) {
     return;
   }
   report_hs(status);
+  if(guard_on) {
+    guard_print("hs");
+  }
   if(!is_initiator()) {
     S->done_at = clock_time() + 1;
     return;
@@ -717,6 +853,11 @@ PROCESS_THREAD(pqcw_proto_process, ev, data)
 
     } else if(ev == PROCESS_EVENT_TIMER && data == &restart_et) {
       if(is_initiator() && !S->hs_finished && !pqcw_hs_established(&S->hs)) {
+        uint16_t d = adm_gate("restart");
+        if(d) {
+          etimer_set(&restart_et, (clock_time_t)d * CLOCK_SECOND);
+          continue;
+        }
         S->restarts++;
         printf("PQCW_RESTART id=%u seq=%u n=%u\n", node_id, seq, S->restarts);
         start_session(0);
@@ -742,6 +883,21 @@ static void serial_command(const char *line) {
   char *end;
   if(strncmp(line, "tm ", 3) == 0) {
     pqcw_tm_print(line + 3, crypto_cycles);
+    printf("PQCW_NET id=%u tag=%s psw=%lu tsch_leave=%lu adm_on=%u adm_defer=%lu adm_forced=%lu"
+           " adm_defer_s=%lu\n", node_id, line + 3, (unsigned long)net_psw,
+           (unsigned long)net_leave, adm_on, (unsigned long)adm.deferrals,
+           (unsigned long)adm.forced, (unsigned long)adm.deferred_total_s);
+    if(guard_on) {
+      guard_print(line + 3);
+    }
+    if(pqcw_atk_stats.data_seen) {
+      printf("PQCW_ATKS id=%u tag=%s data_seen=%lu nack_forged=%lu data_forged=%lu"
+             " forged_bytes=%lu forge_dropped=%lu\n", node_id, line + 3,
+             (unsigned long)pqcw_atk_stats.data_seen, (unsigned long)pqcw_atk_stats.nack_forged,
+             (unsigned long)pqcw_atk_stats.data_forged,
+             (unsigned long)pqcw_atk_stats.forged_bytes,
+             (unsigned long)pqcw_atk_stats.forge_dropped);
+    }
     if(is_responder() && PQCW_RESP_SLOTS > 1) {
       printf("PQCW_RESP id=%u tag=%s slot_full=%lu rl_drop=%lu\n", node_id, line + 3,
              (unsigned long)slot_full_drops, (unsigned long)rl.dropped);
@@ -758,6 +914,14 @@ static void serial_command(const char *line) {
   } else if(strncmp(line, "batt ", 5) == 0) {
     batt_e0_j = (uint32_t)strtoul(line + 5, &end, 10);
     batt_step_j = (uint32_t)strtoul(end, NULL, 10);
+  } else if(strncmp(line, "guard ", 6) == 0) {
+    /* Both endpoints must agree; issued before the first handshake. */
+    guard_on = (uint8_t)(strtoul(line + 6, NULL, 10) != 0);
+    for(unsigned i = 0; i < PQCW_RESP_SLOTS; i++) {
+      rx_init(&sess[i]);
+    }
+  } else if(strncmp(line, "adm ", 4) == 0) {
+    adm_on = (uint8_t)(strtoul(line + 4, NULL, 10) != 0);
   } else if(strcmp(line, "hold") == 0) {
     hold_go = 1;
   } else if(strncmp(line, "go ", 3) == 0) {
@@ -806,8 +970,10 @@ PROCESS_THREAD(pqcw_main_process, ev, data)
   pqcw_ctrl_init(&ctrl, &policy, NULL);
   pqcw_rl_init(&rl, 60, policy.rate_max, 8);
   for(unsigned i = 0; i < PQCW_RESP_SLOTS; i++) {
-    pqf_rx_init(&sess[i].rx, PQCW_CFG_SELECTIVE ? PQF_MODE_SELECTIVE : PQF_MODE_RAW);
+    rx_init(&sess[i]);
   }
+  pqcw_adm_cfg_default(&adm_cfg, PQCW_TSCH);
+  pqcw_adm_init(&adm);
   /* Slot 0 is permanently assigned unless this node is a multi-slot responder. */
   sess[0].used = PQCW_RESP_SLOTS == 1 || !is_responder();
   pqcw_tm_init();
@@ -858,6 +1024,11 @@ PROCESS_THREAD(pqcw_main_process, ev, data)
         etimer_set(&et, CLOCK_SECOND);
       }
     } else if(ev == PROCESS_EVENT_TIMER && data == &go_et && ready == 3) {
+      uint16_t d = adm_gate("start");
+      if(d) {
+        etimer_set(&go_et, (clock_time_t)d * CLOCK_SECOND);
+        continue;
+      }
       ready = 2;
       process_post(&pqcw_proto_process, EV_START, NULL);
     } else if(ev == PQCW_EV_GO && ready == 3) {
