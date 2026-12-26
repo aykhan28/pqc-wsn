@@ -41,6 +41,15 @@
    installs its own callbacks; default rules: EB per time source,
    unicast per neighbor (RPL non-storing), default common. */
 #define TSCH_CONF_AUTOSTART 0
+#if PQCW_FIX47
+/* Phase 4.7a: default Orchestra rules with the RPL non-storing unicast rule
+   patched by contiki-ng/contiki-ng PR #3355 (orchestra-rule-unicast-rpl-ns-pr3355.c).
+   Slotframe lengths (EB 397, unicast 17, common 31) and receiver-based mode
+   unchanged. */
+struct orchestra_rule;
+extern struct orchestra_rule eb_per_time_source, unicast_per_neighbor_rpl_ns_pr3355, default_common;
+#define ORCHESTRA_CONF_RULES { &eb_per_time_source, &unicast_per_neighbor_rpl_ns_pr3355, &default_common }
+#endif
 #define IEEE802154_CONF_PANID 0x81a5
 /* Phase 4.6: count TSCH leaves (pqc-node.c), then run the default handler. */
 #define TSCH_CALLBACK_LEAVING_NETWORK pqcw_net_tsch_leave

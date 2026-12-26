@@ -50,6 +50,11 @@ PQCW_DIAG ?= 0
 CFLAGS += -DPQCW_DIAG=$(PQCW_DIAG)
 
 # PQCW_MESH=1: multi-session responder for the 20-node mesh (Experiment F).
+# PQCW_FIX47=1: Phase 4.7a fixes (Orchestra RPL non-storing unicast rule with
+# contiki-ng/contiki-ng PR #3355, fixing issue #3354; PQ-Frag failures signalled
+# on the feedback path are handled like RTO failures). 0 reproduces Phases 4-4.6.
+PQCW_FIX47 ?= 0
+CFLAGS += -DPQCW_FIX47=$(PQCW_FIX47)
 PQCW_MESH ?= 0
 ifeq ($(PQCW_MESH),1)
   CFLAGS += -DPQCW_RESP_SLOTS=8
@@ -64,6 +69,9 @@ ifeq ($(PQCW_MAC),tsch)
   MAKE_MAC = MAKE_MAC_TSCH
   MODULES += os/services/orchestra
   CFLAGS += -DPQCW_TSCH=1
+  ifeq ($(PQCW_FIX47),1)
+    PROJECT_SOURCEFILES += orchestra-rule-unicast-rpl-ns-pr3355.c
+  endif
 else ifeq ($(PQCW_MAC),csma)
   MAKE_MAC = MAKE_MAC_CSMA
   CFLAGS += -DPQCW_TSCH=0

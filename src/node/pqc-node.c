@@ -556,7 +556,10 @@ static void udp_rx(struct simple_udp_connection *c, const uip_ipaddr_t *sender_a
       nack_rx++;
     }
     ev = pqf_tx_on_feedback(&S->tx, data, datalen);
-    if(ev == PQF_EV_DONE || ev == PQF_EV_RESEND) {
+    /* PQCW_FIX47: a NACK that exhausts the round limit returns
+       PQF_EV_FAILED; Phases 4-4.6 ignored it (the transfer then hung until the
+       handshake deadline). It is now handled like an RTO failure. */
+    if(ev == PQF_EV_DONE || ev == PQF_EV_RESEND || (PQCW_FIX47 && ev == PQF_EV_FAILED)) {
       process_post(&pqcw_proto_process, EV_TX_EVENT, S);
     }
   }
@@ -841,6 +844,18 @@ PROCESS_THREAD(pqcw_proto_process, ev, data)
           tx_rounds_total++;
         }
         tx_pump();
+#if PQCW_FIX47
+      } else if(S->tx.state == PQF_TX_FAILED) {
+        stop_transport();
+        if(is_initiator() && !S->hs_finished) {
+          if(retry_tx && S->restarts < restarts_max) {
+            etimer_set(&restart_et, CLOCK_SECOND + random_rand() %
+                       ((clock_time_t)RESTART_S * CLOCK_SECOND));
+          } else {
+            finish_session("FAIL_TX");
+          }
+        }
+#endif
       } else if(S->tx.state == PQF_TX_DONE) {
         stop_transport();
         if(is_initiator() && pqcw_hs_established(&S->hs)) {
@@ -887,6 +902,13 @@ static void serial_command(const char *line) {
            " adm_defer_s=%lu\n", node_id, line + 3, (unsigned long)net_psw,
            (unsigned long)net_leave, adm_on, (unsigned long)adm.deferrals,
            (unsigned long)adm.forced, (unsigned long)adm.deferred_total_s);
+#if PQCW_FIX47 && PQCW_TSCH
+    {
+      extern uint32_t pqcw_orch_fallback_packets;
+      printf("PQCW_ORC id=%u tag=%s fallback=%lu\n", node_id, line + 3,
+             (unsigned long)pqcw_orch_fallback_packets);
+    }
+#endif
     if(guard_on) {
       guard_print(line + 3);
     }
