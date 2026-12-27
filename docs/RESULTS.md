@@ -21,8 +21,10 @@ This document reports the Phase 4 evaluation of the unified PQC-WSN stack
 - **Phase 4.7a, Section 14:** diagnosis of the TSCH storm results, which uncovered a
   defect in the Orchestra scheduler rule used by all TSCH runs (contiki-ng/contiki-ng
   issue #3354, fixed by PR #3355), the corrected Experiment H on TSCH, and two
-  implementation findings for PQ-Frag. Limitation L10 lists the earlier results the
-  defect may affect.
+  implementation findings for PQ-Frag; an ablation of the two fixes, the re-runs of the
+  affected Experiment F and E TSCH results, the measured failure mechanism of Experiment G,
+  and seed-bootstrap CIs for all pooled p95 latencies (Sections 14.6–14.11). Limitation
+  L10 lists the earlier results the defect affects.
 - **Phase 4.6, Sections 12–13:** PQ-Frag DoS protection under an active adversary,
   congestion-aware admission control in the 20-node storm, and the refresh of Sections 2–5
   and Fig. 1–4 with the corrected 1152-byte baselines.
@@ -42,8 +44,8 @@ Phase 4.6 adds 560 Cooja simulations (A1152 320, G 160, H 80), all of which comp
 TSCH admission runs with a too-short storm phase were discarded and repeated
 (Section 13.1); they are not counted.
 
-Phase 4.7a adds 52 Cooja simulations (diagnosis 12, H47 40), all of which completed. Two
-validation runs of an interim fix variant (replaced by the upstream PR #3355 logic before
+Phase 4.7a adds 251 Cooja simulations (diagnosis 12, H47 40, worker benchmark 36, H47o
+40, F47 3, E47 80, Gdiag_all 40), all of which completed. Two validation runs of an interim fix variant (replaced by the upstream PR #3355 logic before
 any result was used) were discarded and are not counted.
 
 All numbers are reproducible from the committed scripts and CSV files (Section 7).
@@ -162,6 +164,11 @@ whole network, as the sum over all nodes.
 | H (Phase 4.6): 4 systems × 2 MACs × 10 seeds, 20-node storm, 19 handshakes each | 80 | 1,520 | 80 | 0 |
 | Diagnosis (Phase 4.7a): Hdiag (2 runs × 3 instrumentation versions), Gdiag 4, Hdiag47 2 | 12 | 164 | 12 | 0 |
 | H47 (Phase 4.7a): Experiment H on TSCH with the Orchestra fix, 4 systems × 10 seeds | 40 | 760 | 40 | 0 |
+| H47o (Phase 4.7a): as H47 with the Orchestra fix only (ablation) | 40 | 760 | 40 | 0 |
+| E47 (Phase 4.7a): Experiment E on TSCH, 3 hops, RX 0.75 / 0.70, 4 systems × 10 seeds, fixed | 80 | 80 | 80 | 0 |
+| F47 (Phase 4.7a): Experiment F on TSCH, fixed, seed 1 identity check | 3 | 57 | 3 | 0 |
+| Gdiag_all (Phase 4.7a): Experiment G guarded attack, diagnosis replay, 20 seeds × 2 MACs | 40 | 120 | 40 | 0 |
+| Worker benchmark (Phase 4.7a): 12 runs × 1, 2, 4 workers | 36 | 252 | 36 | 0 |
 
 - "Failed" means the simulator run itself failed, not the handshake.
 - A run is OK when its test script terminates normally.
@@ -527,7 +534,7 @@ energy than (a) over all 12 cells. The #2 thresholds were defined for KEM-Auth (
 | L7 | The Cortex-M4 footprint covers the PQC handshake, transport and controller, not Contiki-NG, the radio driver or interrupt stacks; the m4fstack figures combine our static analysis with stack and code sizes published by pqm4. |
 | L8 | Experiment G uses a lossless 3-hop chain with one adversary at the middle relay. The guard is keyless: it binds fragments to the anchor carried in the first block, so it detects injection and replay but not an on-path node that drops or rewrites the anchor itself; dropping attacks are out of scope and reduce to loss. |
 | L9 | Experiment H uses the single Experiment F layout and storm window, and fixed admission thresholds (not tuned per network); with 10 runs per cell only the CSMA storm and cool-down PDR and HSR vs. (a) remain significant after the Holm correction (HSR vs. (d): p = 0.002, p_Holm = 0.061). |
-| L10 | **Orchestra defect (Section 14.1).** All TSCH runs of Phases 4–4.6 use the unpatched Orchestra RPL non-storing rule (contiki-ng/contiki-ng issue #3354), which strands unicast frames to a former time source after an RPL parent switch. Impact scan over the existing logs (`scripts/scan_orchestra_impact.py`, `experiments/results/phase4_7a/orchestra_impact_*.csv`; the old CSVs are unchanged): **affected** are the TSCH mesh results, i.e. Experiment F on TSCH (Section 10, TSCH bars of Fig. 7, the TSCH recovery analysis of Section 10.3) and Experiment H on TSCH (Section 13, TSCH panels of Fig. 10, the TSCH part of finding 9): every Experiment H TSCH run has parent switches after the initial parent selection (40/40, mean 232 per run), and the Experiment F diagnosis run shows 1,696 TSCH queue-full errors and 104 DAO max-rtx repairs. Section 14.5 replaces the Experiment H TSCH results; Experiment F on TSCH was not re-run. **Not affected** are the 1,184 TSCH chain runs (A, A1152, Areg, B, C, D, D2, E, G): in a linear chain each node has one possible parent, Experiment G records 0 parent switches after the initial selection in all 80 TSCH runs, and the 5-hop diagnosis runs (Ddiag) show 0 TSCH queue-full errors and 0 DAO max-rtx repairs. The logs cannot exclude a contribution to the 19 TSCH handshake failures of Experiment E at RX ≤ 0.75, where a node that loses its only parent changes its time source. CSMA results do not use Orchestra and are not affected. |
+| L10 | **Orchestra defect (Section 14.1).** All TSCH runs of Phases 4–4.6 use the unpatched Orchestra RPL non-storing rule (contiki-ng/contiki-ng issue #3354), which strands unicast frames to a former time source after an RPL parent switch. Impact scan over the existing logs (`scripts/scan_orchestra_impact.py`, `experiments/results/phase4_7a/orchestra_impact_*.csv`; the old CSVs are unchanged): **affected** are the TSCH mesh results, i.e. Experiment F on TSCH (Section 10, TSCH bars of Fig. 7, the TSCH recovery analysis of Section 10.3) and Experiment H on TSCH (Section 13, TSCH panels of Fig. 10, the TSCH part of finding 9): every Experiment H TSCH run has parent switches after the initial parent selection (40/40, mean 232 per run), and the Experiment F diagnosis run shows 1,696 TSCH queue-full errors and 104 DAO max-rtx repairs. Section 14.5 replaces the Experiment H TSCH results and Section 14.7 the Experiment F TSCH results (the fixed F runs are byte-identical to the non-admission runs of Section 14.5). **Not affected** are the 1,184 TSCH chain runs (A, A1152, Areg, B, C, D, D2, E, G): in a linear chain each node has one possible parent, Experiment G records 0 parent switches after the initial selection in all 80 TSCH runs, and the 5-hop diagnosis runs (Ddiag) show 0 TSCH queue-full errors and 0 DAO max-rtx repairs. For the 19 TSCH handshake failures of Experiment E at RX ≤ 0.75, which the logs could not clear, the re-run with the fixed firmware (Section 14.8) gives 10 failures (10 of the 19 succeed, 1 new failure); 59 of the 80 runs at these points are unchanged. CSMA results do not use Orchestra and are not affected. |
 
 ## 7. Reproduction and Artefacts
 
@@ -559,6 +566,16 @@ energy than (a) over all 12 cells. The #2 thresholds were defined for KEM-Auth (
 .venv/bin/python scripts/run_experiments.py run G --seeds 1-20 --workers 4
 .venv/bin/python scripts/run_experiments.py run H --seeds 1-10 --workers 7
 .venv/bin/python scripts/analyze_phase46.py                       # G, H, Fig. 9-10
+
+# Phase 4.7a (fixed firmware: PQCW_FIX47=1; H47o adds PQCW_FIX_FAILED=0)
+.venv/bin/python scripts/run_experiments.py build --fwset H47     # also H47o, E47, Gdiag
+.venv/bin/python scripts/run_experiments.py run H47 --seeds 1-10 --workers 2   # also H47o
+.venv/bin/python scripts/run_experiments.py run F47 --seeds 1 --workers 2
+.venv/bin/python scripts/run_experiments.py run E47 --seeds 1-10 --workers 2
+.venv/bin/python scripts/run_experiments.py run Gdiag_all --seeds 1-20 --workers 2
+.venv/bin/python scripts/scan_orchestra_impact.py                 # L10 impact scan
+.venv/bin/python scripts/analyze_phase47a.py                      # H47 (Section 14.5)
+.venv/bin/python scripts/analyze_phase47a_iso.py h f e g p95      # Sections 14.3, 14.6-14.9
 ```
 
 Phase 4.6 firmware keeps its own names (`*_p46.cooja`, `*_mesh46.cooja`), so the Phase 4
@@ -594,6 +611,11 @@ directory (the regression runs used a separate `build/fw_v45`).
 | `experiments/results/m4_components.csv`, `m4_systems.csv`, `m4_fit.csv`, `m4_stack_validation.csv` | Cortex-M4 footprint (Section 11) |
 | `figures/fig6_loss_sweep`, `fig7_mesh_20node`, `fig8_cortex_m4_footprint` | Figures 6–8 |
 | `experiments/results/phase4_7a/H47_*.csv`, `summary_H47_tsch*.csv`, `summary_H46_tsch_recomputed.csv`, `H47_vs_H46_tsch.csv`, `H47_orchestra_fallback.csv` | Experiment H on TSCH with the Orchestra fix, comparison with Phase 4.6 (Section 14.5; `scripts/analyze_phase47a.py`) |
+| `experiments/results/phase4_7a/H_orchestra_only*.csv`, `H_three_arms*.csv` | Ablation of the two fixes, three arms with Holm (Section 14.6) |
+| `experiments/results/phase4_7a/F47_*.csv`, `summary_F47_tsch*.csv` | Experiment F on TSCH with the fixed firmware (Section 14.7) |
+| `experiments/results/phase4_7a/E47_*.csv`, `summary_E47_vs_E.csv` | Experiment E on TSCH at RX ≤ 0.75 with the fixed firmware (Section 14.8) |
+| `experiments/results/phase4_7a/G_guard_atk_mechanism.csv`, `summary_G_mechanism.csv` | Failure mechanism of the guarded PQ-Frag under attack (Section 14.3) |
+| `experiments/results/phase4_7a/p95_seed_ci_all.csv` | Pooled p95 latency with seed-bootstrap 95 % CI for all cells (Section 14.9) |
 | `experiments/results/phase4_7a/orchestra_impact_runs.csv`, `orchestra_impact_summary.csv` | Impact scan of the Orchestra defect over all earlier TSCH runs (L10; `scripts/scan_orchestra_impact.py`) |
 
 All figures use a validated colour-blind-safe palette with redundant hatching or markers.
@@ -804,17 +826,17 @@ sensors joined the DODAG in every run.
 
 **Handshakes**
 
-| MAC | Scenario | System | Runs | HSR % [95 % CI] | Median / p95 latency (s) | Restarts / node | Responder slot-full rejects / run |
+| MAC | Scenario | System | Runs | HSR % [95 % CI] | Median / p95 latency (s) [seed-bootstrap 95 % CI of p95] | Restarts / node | Responder slot-full rejects / run |
 |---|---|---|---:|---|---:|---:|---:|
-| CSMA | stagger | (a) | 10 | 80.0 [73.7, 85.1] | 10.5 / 61.1 | 0.6 | 0.0 |
-| CSMA | stagger | (c) | 10 | 96.3 [92.6, 98.2] | 4.5 / 15.4 | 0.1 | 0.0 |
-| CSMA | stagger | (d) | 10 | 89.5 [84.3, 93.1] | 6.5 / 20.0 | 0.3 | 0.0 |
-| CSMA | storm | (a) | 10 | 26.8 [21.0, 33.6] | 22.9 / 65.5 | 2.0 | 2.8 |
-| CSMA | storm | (c) | 10 | 37.9 [31.3, 45.0] | 7.8 / 41.7 | 1.7 | 47.8 |
-| CSMA | storm | (d) | 10 | 33.7 [27.3, 40.7] | 12.2 / 71.0 | 1.9 | 53.1 |
-| TSCH | storm | (a) | 10 | 21.1 [15.9, 27.4] | 267.2 / 774.3 | 0.8 | 0.0 |
-| TSCH | storm | (c) | 10 | 27.4 [21.5, 34.1] | 73.8 / 671.1 | 1.2 | 23.3 |
-| TSCH | storm | (d) | 10 | 20.5 [15.4, 26.8] | 76.1 / 380.8 | 1.2 | 8.0 |
+| CSMA | stagger | (a) | 10 | 80.0 [73.7, 85.1] | 10.5 / 61.1 [28.3, 98.8] | 0.6 | 0.0 |
+| CSMA | stagger | (c) | 10 | 96.3 [92.6, 98.2] | 4.5 / 15.4 [12.5, 35.5] | 0.1 | 0.0 |
+| CSMA | stagger | (d) | 10 | 89.5 [84.3, 93.1] | 6.5 / 20.0 [17.0, 25.5] | 0.3 | 0.0 |
+| CSMA | storm | (a) | 10 | 26.8 [21.0, 33.6] | 22.9 / 65.5 [51.1, 76.4] | 2.0 | 2.8 |
+| CSMA | storm | (c) | 10 | 37.9 [31.3, 45.0] | 7.8 / 41.7 [24.2, 65.4] | 1.7 | 47.8 |
+| CSMA | storm | (d) | 10 | 33.7 [27.3, 40.7] | 12.2 / 71.0 [26.0, 81.6] | 1.9 | 53.1 |
+| TSCH | storm | (a) | 10 | 21.1 [15.9, 27.4] | 267.2 / 774.3 [575.5, 875.0] | 0.8 | 0.0 |
+| TSCH | storm | (c) | 10 | 27.4 [21.5, 34.1] | 73.8 / 671.1 [365.1, 704.1] | 1.2 | 23.3 |
+| TSCH | storm | (d) | 10 | 20.5 [15.4, 26.8] | 76.1 / 380.8 [282.3, 488.0] | 1.2 | 8.0 |
 
 **Background traffic and energy** (PDR per phase; energy per sensor during re-keying with
 the warm-up rate subtracted; depth = RPL hop count at the start of re-keying)
@@ -1422,25 +1444,37 @@ guarded; M1 1593 B, M2 1574 B, M3 22 B).
 
 ### 14.3 Failures of the guarded PQ-Frag under attack (Experiment G)
 
-All 31 failed guarded handshakes under attack (18 CSMA, 13 TSCH, of 80) end with
-`FAIL_DEADLINE` and no restart. Four of them (CSMA seeds 1 and 11, TSCH seeds 1 and 10)
-were replayed with the diagnosis build (`logs/runs/Gdiag`, identical handshake traces):
+All 31 failed guarded handshakes under attack (18 CSMA, 13 TSCH, of 80) were classified
+from logs. All 40 guarded-attack runs (20 seeds × 2 MACs) were replayed with the diagnosis
+build (`logs/runs/Gdiag_all`); every replay has the same handshake trace as the original
+Experiment G run (40/40 identical `PQCW_HS` lines), so the diagnosis counters describe the
+original failures. `G_guard_atk_mechanism.csv`, `summary_G_mechanism.csv`.
 
-- **Cause: round exhaustion by forged NACKs.** Each forged NACK that reaches the sender
+| MAC | Failed | Mechanism | Final status | Restarts | Round at `FAILED` (median) | Message exhausted | Time to `FAILED` (median) | Hang until deadline (median) |
+|---|---:|---|---|---:|---:|---|---:|---:|
+| CSMA | 18 | round limit, `FAILED` ignored | `FAIL_DEADLINE` 18 | 0 | 9 | M1: 18 | 6.3 s | 294 s |
+| TSCH | 13 | round limit, `FAILED` ignored | `FAIL_DEADLINE` 13 | 0 | 9 | M1: 6, M3: 7 | 21.9 s | 878 s |
+
+- **One mechanism, measured in all 31 cases.** Each forged NACK that reaches the sender
   after a round opens a new round. The guard rate-limits NACKs per round and bounds the
   amplification, but every accepted NACK still uses up one of the 8 rounds
-  (`PQF_MAX_ROUNDS`); on CSMA the 8 rounds are spent in about 6 s.
-- **CSMA (18):** M1 is exhausted (`rounds_i` = 8) and the responder never completes.
-- **TSCH (13):** M1 and M2 are delivered and both sides derive the key, but the single-block
-  M3 is exhausted before the genuine ACK arrives (about 2.5 s later); the late ACK is
-  ignored (`rounds_i` 9 or 16).
-- **Implementation defect (fixed in Phase 4.7a):** `pqf_tx_on_feedback()` reports the
-  exhaustion as `PQF_EV_FAILED`, but `pqc-node.c` handled only `DONE` and `RESEND` on the
-  feedback path. The transfer then stayed failed silently and the handshake hung until its
-  300 s / 900 s deadline instead of failing at once with `FAIL_TX` (or restarting). In
-  Experiment G restarts are off, so the HSR is the same either way; only the failure time
-  differs. `PQCW_FIX47=1` now handles it like an RTO failure. In the mesh it is rare (0
-  and 2 occurrences in the two diagnosis runs).
+  (`PQF_MAX_ROUNDS`). In every failed handshake a NACK opened round 9, and
+  `pqf_tx_on_feedback()` returned `PQF_EV_FAILED`.
+- **No other mechanism occurs.** No RTO failure (0), no responder-side transfer failure
+  (0), no restart (0), and no handshake that ended at the deadline without a preceding
+  `FAILED` event. The 31 failures are therefore not deadline or RTO failures in origin; the
+  deadline is only where the hung handshake ends.
+- **Implementation defect (fixed in Phase 4.7a):** `pqc-node.c` handled only `DONE` and
+  `RESEND` on the feedback path and ignored `PQF_EV_FAILED`. The transfer then stayed
+  failed silently and the handshake hung until its 300 s / 900 s deadline instead of
+  failing at once with `FAIL_TX` (or restarting). Restarts are off in Experiment G, so the
+  HSR is the same either way; only the failure time differs. `PQCW_FIX_FAILED=1` (default
+  with `PQCW_FIX47=1`) now handles it like an RTO failure.
+- **Correction of the earlier diagnosis.** The first diagnosis (4 replays: CSMA seeds 1
+  and 11, TSCH seeds 1 and 10) stated that all 13 TSCH failures exhaust the single-block
+  M3 after both sides have derived the key. With all 20 TSCH seeds replayed, 7 of the 13
+  exhaust M3 in this way and 6 exhaust M1, as on CSMA. The mechanism (round limit, ignored
+  `FAILED`, hang to the deadline, no restart) is unchanged.
 - The guard design is not changed in Phase 4.7a. A NACK budget that does not consume
   rounds (or an authenticated NACK) would remove the remaining lever; this is left for a
   later phase.
@@ -1482,12 +1516,12 @@ table, Mann-Whitney U on per-run values, Cliff's δ).**
 | | storm PDR | 31.5 % | 57.2 % | 0.032 | 0.76 |
 | | cool-down PDR | 26.8 % | 87.6 % | 0.004 | 1.00 |
 
-| System (Phase 4.7a) | HSR [95 % CI] | Latency median / p95 (pooled) | Parent switches per node per 100 s | TSCH leaves per run | Extra energy per node |
+| System (Phase 4.7a) | HSR [95 % CI] | Latency median / p95 (pooled) [seed-bootstrap 95 % CI of p95] | Parent switches per node per 100 s | TSCH leaves per run | Extra energy per node |
 |---|---|---|---|---:|---:|
-| (a) | 31.1 % [24.9, 38.0] | 280 / 767 s | 2.42 (4.6: 0.92) | 31.6 (25.8) | 59.2 mJ (11.3) |
-| (c) | 51.6 % [44.5, 58.6] | 304 / 778 s | 2.58 (1.15) | 28.4 (12.6) | 56.6 mJ (13.5) |
-| (d) | 39.0 % [32.3, 46.0] | 362 / 783 s | 2.42 (0.90) | 28.7 (17.2) | 55.9 mJ (8.0) |
-| (d) + adm. | 51.1 % [44.0, 58.1] | 112 / 716 s | 1.93 (0.61) | 35.6 (16.7) | 80.7 mJ (8.6) |
+| (a) | 31.1 % [24.9, 38.0] | 280 / 767 s [687, 842] | 2.42 (4.6: 0.92) | 31.6 (25.8) | 59.2 mJ (11.3) |
+| (c) | 51.6 % [44.5, 58.6] | 304 / 778 s [747, 821] | 2.58 (1.15) | 28.4 (12.6) | 56.6 mJ (13.5) |
+| (d) | 39.0 % [32.3, 46.0] | 362 / 783 s [720, 877] | 2.42 (0.90) | 28.7 (17.2) | 55.9 mJ (8.0) |
+| (d) + adm. | 51.1 % [44.0, 58.1] | 112 / 716 s [613, 831] | 1.93 (0.61) | 35.6 (16.7) | 80.7 mJ (8.6) |
 
 - **The network now recovers.** Cool-down PDR rises from 20–30 % to 65–88 % for every
   system (p_Holm ≤ 0.008, δ ≥ 0.90), and HSR rises for every system (significant for
@@ -1518,3 +1552,196 @@ table, Mann-Whitney U on per-run values, Cliff's δ).**
   background traffic during the storm, at the cost of a longer re-keying phase, while its
   HSR gain over (d) is not significant with 10 runs. The Phase 4.6 TSCH results in
   Section 13 and in Fig. 10 are kept for traceability but superseded by this section.
+
+### 14.6 Ablation: which of the two fixes gives the improvement (Experiment H, TSCH)
+
+Section 14.5 applies both `PQCW_FIX47` fixes at once. To separate them, Experiment H on
+TSCH was run a third time with the Orchestra fix only: `PQCW_FIX47=1 PQCW_FIX_FAILED=0`
+(firmware `*_mesh47o.cooja`; the feedback-path handling of `PQF_EV_FAILED` is compiled
+out, the code is not reverted, and the default stays on). Same 4 systems, seeds 1–10 and
+parameters as Section 14.5; 40 runs, all completed. `H_orchestra_only.csv`,
+`H_orchestra_only_nodes.csv`, `H_three_arms_summary.csv`, `H_three_arms.csv`.
+
+**Three arms (TSCH, means over 10 runs; HSR with Wilson 95 % CI; p95 latency pooled over
+all seeds with the seed-bootstrap 95 % CI).**
+
+| System | Arm | HSR % | Storm PDR % | Cool-down PDR % | Latency median / p95 (s) |
+|---|---|---|---:|---:|---|
+| (a) | Phase 4.6 (defect) | 21.1 [15.9, 27.4] | 20.0 | 19.8 | 267 / 774 [576, 875] |
+| | Orchestra fix only | 31.1 [24.9, 38.0] | 30.2 | 64.9 | 280 / 767 [687, 842] |
+| | both fixes | 31.1 [24.9, 38.0] | 30.2 | 64.9 | 280 / 767 [687, 842] |
+| (c) | Phase 4.6 (defect) | 27.4 [21.5, 34.1] | 33.5 | 29.5 | 74 / 671 [365, 704] |
+| | Orchestra fix only | 43.2 [36.3, 50.3] | 47.6 | 78.3 | 289 / 747 [595, 825] |
+| | both fixes | 51.6 [44.5, 58.6] | 39.8 | 70.4 | 304 / 778 [747, 821] |
+| (d) | Phase 4.6 (defect) | 20.5 [15.4, 26.8] | 26.1 | 23.4 | 76 / 381 [282, 488] |
+| | Orchestra fix only | 34.7 [28.3, 41.7] | 44.6 | 63.7 | 303 / 724 [691, 889] |
+| | both fixes | 38.9 [32.3, 46.0] | 37.6 | 67.7 | 362 / 783 [720, 877] |
+| (d) + adm. | Phase 4.6 (defect) | 19.5 [14.5, 25.7] | 31.5 | 26.8 | 31 / 274 [42, 812] |
+| | Orchestra fix only | 50.5 [43.5, 57.6] | 64.4 | 88.7 | 78 / 644 [474, 780] |
+| | both fixes | 51.1 [44.0, 58.1] | 57.2 | 87.6 | 112 / 716 [613, 831] |
+
+**Tests.** Mann-Whitney U on per-run values, Cliff's δ, Holm over all 72 tests of
+`H_three_arms.csv` (4 systems × 6 metrics: HSR, storm PDR, cool-down PDR, parent-switch
+rate, TSCH leaves, extra energy × 3 arm pairs).
+
+- **Orchestra fix only vs. Phase 4.6:** cool-down PDR is significantly higher for every
+  system (p_Holm 0.013–0.037, δ 0.90–1.00), and so are the parent-switch rate and the
+  extra energy (p_Holm ≤ 0.037). HSR is higher for every system; after the Holm
+  correction this is significant only for (d) + admission (p_Holm = 0.035; (a) 0.52,
+  (c) 0.32, (d) 0.28).
+- **Both fixes vs. Orchestra fix only:** no difference is significant (p_Holm = 1.00 for
+  all 24 tests). HSR differs by +0.0 pp (a), +8.4 pp (c), +4.2 pp (d) and +0.5 pp
+  ((d) + admission), all n.s.; storm PDR is 7–8 pp *lower* with the `FAILED` handling for
+  (c), (d) and (d) + admission (smallest p = 0.038, p_Holm = 1.00, n.s.), consistent with
+  failed transfers being detected and restarted earlier, which adds traffic during the
+  storm. For (a), which does not use PQ-Frag, both arms are identical in all 10 seeds, as
+  expected.
+- **Share of the total change (Phase 4.6 → both fixes) already obtained with the Orchestra
+  fix alone** (`orchestra_share`): HSR 100 % (a), 65 % (c), 77 % (d), 98 % ((d) +
+  admission); cool-down PDR 100 %, 119 %, 91 % and 102 %. The improvement therefore comes
+  mostly, and for the post-storm recovery entirely, from the Orchestra fix; the
+  contribution of the `FAILED` handling is small and not significant with 10 runs.
+
+**How PR #3355 acts.** The PR changes two places: `select_packet` sends a frame to the
+common slotframe when the neighbour has no Tx cell, and `new_time_source` removes the old
+time source's cell only if that node is no longer a DS6 neighbour. The fallback counter
+(`PQCW_ORC ... fallback`) is 0 in every sample of every fixed mesh and chain run (H47:
+3,160 samples in 40 runs; Orchestra-only arm: 3,160 in 40; F47: 237 in 3; E47: 880 in 80).
+No frame was ever without a Tx cell, so the whole effect comes from the guarded removal of
+the old time source's cell: the cell of a former parent that is still a neighbour is kept,
+and the frames queued for it are no longer stranded.
+
+### 14.7 Experiment F on TSCH with the fixed firmware
+
+Experiment F on TSCH (Section 10) is the storm scenario of Experiment H for (a), (c) and
+(d), without admission control: same layout, seeds, storm window and parameters. In Phase
+4.6, the Experiment H firmware without admission reproduced all 30 Experiment F TSCH runs
+per seed (HSR and background PDR). For the fixed firmware this was checked again: three
+Experiment F runs with the fixed firmware (`logs/runs/F47`, seed 1, systems (a), (c), (d))
+have handshake and network logs byte-identical to the corresponding Section 14.5 runs
+(identical MD5 of all `PQCW_` lines, `F47_identity.csv`). The fixed Experiment F TSCH
+results are therefore taken from the 30 non-admission runs of Section 14.5
+(`F47_tsch_runs.csv`, `F47_tsch_nodes.csv`, `summary_F47_tsch.csv`,
+`summary_F47_tsch_tests.csv`; Holm over the 9 tests of that table).
+
+| System | Firmware | HSR % | Storm PDR % | Cool-down PDR % | Latency median / p95 (s) |
+|---|---|---:|---:|---:|---|
+| (a) | Phase 4.5 | 21.1 | 20.0 | 19.8 | 267 / 774 [576, 875] |
+| | fixed | 31.1 | 30.2 | 64.9 | 280 / 767 [687, 842] |
+| (c) | Phase 4.5 | 27.4 | 33.5 | 29.5 | 74 / 671 [365, 704] |
+| | fixed | 51.6 | 39.8 | 70.4 | 304 / 778 [747, 821] |
+| (d) | Phase 4.5 | 20.5 | 26.1 | 23.4 | 76 / 381 [282, 488] |
+| | fixed | 39.0 | 37.6 | 67.7 | 362 / 783 [720, 877] |
+
+- HSR rises for all three systems (p_Holm 0.042 (a), 0.007 (d), 0.002 (c)), cool-down PDR
+  rises from 20–30 % to 65–70 % (p_Holm ≤ 0.005), and storm PDR rises for (a) and (d)
+  (p_Holm 0.023 and 0.042; (c) 33.5 → 39.8 %, p_Holm = 0.12, n.s.).
+- The TSCH recovery statements of Section 10.3 and the TSCH bars of Fig. 7 are superseded
+  by this table (L10). The CSMA results of Section 10 are unchanged.
+- The higher pooled p95 latency with the fixed firmware is not a slowdown: with the
+  defect, nodes behind a stranded queue did not complete at all, so the successful set
+  was biased towards shallow, early handshakes.
+
+### 14.8 Experiment E on TSCH at RX ≤ 0.75 with the fixed firmware
+
+All four systems at the two TSCH points of Experiment E that the impact scan could not
+clear (3 hops, RX 0.75 and 0.70, seeds 1–10) were re-run with the fixed firmware
+(`PQCW_FIX47=1`, both fixes; firmware `*_p47.cooja`), 80 runs, all completed.
+`E47_handshakes.csv`, `E47_runs.csv`, `summary_E47_vs_E.csv`, `E47_failures.csv`.
+
+| RX | System | Successes, Phase 4.5 → fixed (of 10) | Failures, fixed: deadline / TX | Latency median / p95 (s), fixed |
+|---:|---|---|---|---|
+| 0.75 | (a) baseline | 9 → 10 | 0 / 0 | 120.3 / 151.6 [131.5, 154.0] |
+| | (b) KEM-Auth RAW | 10 → 10 | 0 / 0 | 72.3 / 87.9 [75.3, 96.4] |
+| | (c) KEM-Auth + PQ-Frag | 8 → 9 | 0 / 1 | 45.4 / 79.4 [52.5, 87.9] |
+| | (d) full adaptive | 10 → 10 | 0 / 0 | 78.3 / 100.0 [82.6, 101.0] |
+| 0.70 | (a) baseline | 7 → 6 | 4 / 0 | 147.0 / 161.3 [148.1, 161.4] |
+| | (b) KEM-Auth RAW | 5 → 10 | 0 / 0 | 110.4 / 292.6 [113.9, 402.8] |
+| | (c) KEM-Auth + PQ-Frag | 8 → 8 | 1 / 1 | 65.2 / 104.5 [73.3, 117.8] |
+| | (d) full adaptive | 4 → 7 | 0 / 3 | 110.5 / 143.6 [122.9, 145.1] |
+
+- **The 19 failures do not all disappear.** Of the 19 Phase 4.5 failures, 10 succeed with
+  the fixed firmware and 9 still fail; 1 handshake that succeeded in Phase 4.5 now fails
+  ((a), RX 0.70, seed 5, `FAIL_DEADLINE`; it had succeeded after 427 s). Total failures:
+  19 → 10 of 80 (Fisher p = 0.10, n.s.).
+- **The defect contributed to part of the failures.** 59 of the 80 runs have handshake
+  traces identical to Phase 4.5 (RX 0.75: 37 of 40; RX 0.70: 22 of 40); the two fixes
+  change the outcome or timing of the remaining 21 runs.
+  The systems without PQ-Frag, (a) and (b), are affected only by the Orchestra fix (the
+  `FAILED` handling is in the PQ-Frag path): their failures fall from 9 to 4.
+- **Remaining failures.** The 9 remaining and the 1 new failure
+  occur only at RX 0.70 or in a single (c) run at RX 0.75, end with `FAIL_DEADLINE` or
+  `FAIL_TX`, and need no common-slotframe fallback (0 in all 880 samples). The logs give
+  no indication of a remaining scheduler cause, but they do not classify these failures
+  further; at RX 0.70 they are consistent with the channel loss.
+- The Section 9
+  statement on the TSCH break point is unchanged in substance: TSCH stays
+  near 100 % HSR down to RX 0.75 and degrades at RX 0.70; with the fixed firmware, (b)
+  completes all 10 handshakes at RX 0.70.
+
+### 14.9 Seed-bootstrap confidence intervals of pooled p95 latencies
+
+Every p95 latency in this document pools the successful handshakes of all seeds of a cell
+(one p95 over the pooled set, not a mean of per-seed p95 values). Its uncertainty is now
+reported as a 95 % CI from a bootstrap over seeds: the seeds of a cell are resampled with
+replacement (4,000 resamples, fixed generator seed), the handshakes of the drawn seeds are
+pooled, and the p95 of each resample is taken. `p95_seed_ci_all.csv` lists the pooled p95
+and this CI for all 190 cells of all experiments (A, A1152, Areg, B, C, D, D2, E, F, G, H,
+E47, F47, H47 and the Orchestra-only arm). In the chain experiments each seed contributes
+one handshake (three in G, 15 in C's re-keying runs), so there the seed bootstrap equals a
+bootstrap over handshakes; in the mesh experiments a seed contributes 4–18 successful
+handshakes, which are correlated within a run, and the seed bootstrap accounts for this.
+
+Mesh experiments (TSCH values of Phases 4.5 and 4.6 are affected by the defect, L10):
+
+| Experiment | MAC | Scenario | System | p95 latency (s) [95 % CI] |
+|---|---|---|---|---|
+| F / H | CSMA | stagger | (a) / (c) / (d) | 61.1 [28.3, 98.8] / 15.4 [12.5, 35.5] / 20.0 [17.0, 25.5] |
+| F / H | CSMA | storm | (a) / (c) / (d) | 65.5 [51.1, 76.4] / 41.7 [24.2, 65.4] / 71.0 [26.0, 81.6] |
+| H | CSMA | storm | (d) + adm. | 166.5 [31.5, 246.3] |
+| F / H (defect) | TSCH | storm | (a) / (c) / (d) | 774.3 [575.5, 875.0] / 671.1 [365.1, 704.1] / 380.8 [282.3, 488.0] |
+| H (defect) | TSCH | storm | (d) + adm. | 273.6 [42.5, 811.6] |
+| H47 (fixed) | TSCH | storm | (a) / (c) / (d) / (d) + adm. | 766.9 [687.4, 841.7] / 778.3 [746.6, 820.6] / 783.4 [719.5, 876.8] / 715.7 [612.7, 831.0] |
+
+Experiment G (lossless 3-hop chain, 20 seeds, 3 handshakes per run):
+
+| MAC | Plain PQ-Frag | Guard, no attack | Guard under attack |
+|---|---|---|---|
+| CSMA | 3.6 [3.5, 4.9] s | 4.4 [4.1, 5.6] s | 12.8 [11.7, 13.6] s |
+| TSCH | 9.7 [9.6, 9.9] s | 11.1 [10.9, 11.3] s | 52.6 [47.4, 57.5] s |
+
+The mesh p95 CIs are wide (e.g. CSMA storm (d) 26–82 s, TSCH (d) + admission in Phase
+4.6 42–812 s): with 4–11 successful handshakes per seed, single seeds dominate the tail.
+Differences between mesh p95 values are therefore not claimed anywhere in this document
+unless the CIs are far apart.
+
+### 14.10 Parallel workers and determinism
+
+Before the re-runs, the runner's worker count was benchmarked on the same run set
+(4 Experiment H TSCH mesh runs and 8 Experiment E TSCH chain runs, seed 1, fixed firmware)
+with 1, 2 and 4 workers (36 runs, all completed; host: 4 cores / 8 threads).
+
+| Workers | Mesh set: total wall time | Mesh: wall time per run | Chain set: total wall time |
+|---:|---:|---:|---:|
+| 1 | 832 s | 173–244 s | 73 s |
+| 2 | 836 s | 356–439 s | 38 s |
+| 4 | 1,059 s | 918–1,059 s | 38 s |
+
+- **Determinism.** For all 12 runs, the handshake and network logs (all `PQCW_` lines)
+  are byte-identical across 1, 2 and 4 workers and identical to the original 7-worker
+  Experiment H47 runs (28 comparisons, 0 mismatches). The worker count affects only the
+  wall time, never the results.
+- **Throughput.** Mesh runs do not scale beyond one worker on this host (the cause was not
+  investigated), and 4 workers are slower than 1; chain runs halve their wall time with
+  2 workers. All Phase 4.7a runs after the
+  benchmark use 2 workers.
+
+### 14.11 Phase 4.7a run inventory (Step 2)
+
+| Set | Runs | Handshakes | Completed |
+|---|---:|---:|---:|
+| Worker benchmark (`*_wb1`, `*_wb2`, `*_wb4`) | 36 | 252 | 36 |
+| H47o: Experiment H on TSCH, Orchestra fix only | 40 | 760 | 40 |
+| F47: Experiment F on TSCH, fixed, identity check | 3 | 57 | 3 |
+| E47: Experiment E on TSCH, RX 0.75 and 0.70, fixed | 80 | 80 | 80 |
+| Gdiag_all: Experiment G guarded attack, diagnosis replay | 40 | 120 | 40 |

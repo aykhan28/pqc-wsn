@@ -1,0 +1,3 @@
+mac,mechanism,status_i,n,restarts,t_failed_med_s,hang_med_s,failed_m1,failed_m3,failed_round_med
+csma,round_limit_feedback_failed_ignored,FAIL_DEADLINE,18,0,6.32742,293.66,18,0,9
+tsch,round_limit_feedback_failed_ignored,FAIL_DEADLINE,13,0,21.8973,878.09,6,7,9

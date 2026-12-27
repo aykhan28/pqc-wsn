@@ -55,6 +55,10 @@ CFLAGS += -DPQCW_DIAG=$(PQCW_DIAG)
 # on the feedback path are handled like RTO failures). 0 reproduces Phases 4-4.6.
 PQCW_FIX47 ?= 0
 CFLAGS += -DPQCW_FIX47=$(PQCW_FIX47)
+# The PQ-Frag feedback-path failure fix follows PQCW_FIX47 unless set explicitly
+# (PQCW_FIX_FAILED=0 isolates the Orchestra fix, Phase 4.7a ablation).
+PQCW_FIX_FAILED ?= $(PQCW_FIX47)
+CFLAGS += -DPQCW_FIX_FAILED=$(PQCW_FIX_FAILED)
 PQCW_MESH ?= 0
 ifeq ($(PQCW_MESH),1)
   CFLAGS += -DPQCW_RESP_SLOTS=8

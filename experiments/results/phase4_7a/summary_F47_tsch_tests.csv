@@ -1,0 +1,10 @@
+system,metric,mean_phase45,mean_fixed,p,cliffs_delta,p_holm
+baseline_sig,hsr,21.0526,31.0526,0.0166846,0.62,0.0420578
+baseline_sig,pdr_storm,19.9763,30.1921,0.00579536,0.74,0.0231814
+baseline_sig,pdr_cool,19.8338,64.9307,0.000765023,0.9,0.00459014
+full_adaptive,hsr,20.5263,38.9474,0.0013556,0.85,0.00677801
+full_adaptive,pdr_storm,26.062,37.5742,0.0140193,0.66,0.0420578
+full_adaptive,pdr_cool,23.4072,67.7285,0.000243487,0.98,0.00219138
+kem_auth_pqfrag,hsr,27.3684,51.5789,0.000348774,0.94,0.00244142
+kem_auth_pqfrag,pdr_storm,33.4629,39.832,0.121225,0.42,0.121225
+kem_auth_pqfrag,pdr_cool,29.5014,70.3878,0.000246128,0.98,0.00219138

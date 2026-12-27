@@ -580,10 +580,10 @@ static void udp_rx(struct simple_udp_connection *c, const uip_ipaddr_t *sender_a
     }
     ev = pqf_tx_on_feedback(&S->tx, data, datalen);
     TXE("fb", type, ev);
-    /* PQCW_FIX47: a NACK that exhausts the round limit returns
+    /* PQCW_FIX_FAILED: a NACK that exhausts the round limit returns
        PQF_EV_FAILED; Phases 4-4.6 ignored it (the transfer then hung until the
        handshake deadline). It is now handled like an RTO failure. */
-    if(ev == PQF_EV_DONE || ev == PQF_EV_RESEND || (PQCW_FIX47 && ev == PQF_EV_FAILED)) {
+    if(ev == PQF_EV_DONE || ev == PQF_EV_RESEND || (PQCW_FIX_FAILED && ev == PQF_EV_FAILED)) {
       process_post(&pqcw_proto_process, EV_TX_EVENT, S);
     }
   }
@@ -871,7 +871,7 @@ PROCESS_THREAD(pqcw_proto_process, ev, data)
           tx_rounds_total++;
         }
         tx_pump();
-#if PQCW_FIX47
+#if PQCW_FIX_FAILED
       } else if(S->tx.state == PQF_TX_FAILED) {
         stop_transport();
         if(is_initiator() && !S->hs_finished) {

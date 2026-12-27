@@ -124,7 +124,18 @@ H_SEEDS = 10
 # Firmware sets built from the Phase 4.6 sources keep their own names, so the
 # Phase 4 / 4.5 firmware stays reproducible.
 FW_SUFFIX = {"F": "_mesh", "Fdiag": "_mesh", "G": "_p46", "H": "_mesh46", "Hdiag": "_mesh46",
-             "Gdiag": "_p46", "Hdiag47": "_mesh47", "H47": "_mesh47"}
+             "Gdiag": "_p46", "Hdiag47": "_mesh47", "H47": "_mesh47", "H47o": "_mesh47o",
+             "E47": "_p47"}
+# Phase 4.7a ablation: H47o = Orchestra fix only (PQCW_FIX_FAILED=0).
+# E47: Experiment E TSCH points at RX <= 0.75 on the fixed firmware.
+E47_PRRS = [0.75, 0.70]
+# Phase 4.7a burst sub-matrix (TSCH only, fixed firmware, PQCW_BST probe):
+# I1 chain, I2 20-node storm with a 600 s recovery window.
+BURSTS = [0, 4, 8]
+I1_SYSTEMS = ["baseline_sig", "kem_auth_pqfrag", "full_adaptive"]
+I1_DGRAM = {"baseline_sig": 1152, "kem_auth_pqfrag": 0, "full_adaptive": 0}
+I2_RUNS = (("kem_auth_pqfrag", 0), ("full_adaptive", 1))
+I_SEEDS = 10
 
 
 # --------------------------------------------------------------------------
@@ -169,6 +180,14 @@ def fw_variants(fwset):
         v = [("kem_auth_pqfrag", m, "fair", 0, 0) for m in MACS]
     elif fwset == "H":
         v = [(s, m, "fair", 0, MESH_DGRAM[s]) for s in F_SYSTEMS for m in MACS]
+    elif fwset == "H47o":
+        v = [(s, "tsch", "fair", 0, MESH_DGRAM[s]) for s in F_SYSTEMS]
+    elif fwset == "E47":
+        v = [(s, "tsch", "fair", 0, 0) for s in SYSTEMS]
+    elif fwset == "I1":
+        v = [(s, "tsch", "fair", 0, I1_DGRAM[s]) for s in I1_SYSTEMS]
+    elif fwset == "I2":
+        v = [(s, "tsch", "fair", 0, MESH_DGRAM[s]) for s, _adm in I2_RUNS]
     elif fwset == "Hdiag47":
         # Phase 4.7a: Hdiag with the PQCW_FIX47 fixes (validation of the fix).
         v = [(s, "tsch", "fair", 1, MESH_DGRAM[s]) for s, _adm in HDIAG_RUNS]
@@ -193,21 +212,28 @@ def build_firmware(fwset="base"):
     os.makedirs(FW_DIR, exist_ok=True)
     node = os.path.join(ROOT, "src", "node")
     log = open(os.path.join(ROOT, "logs", f"fw_build_{fwset}.log"), "w")
-    for s, m, q, diag, dgram in fw_variants(fwset):
+    bursts = BURSTS if fwset in ("I1", "I2") else [None]
+    for (s, m, q, diag, dgram), burst in ((v, b) for v in fw_variants(fwset) for b in bursts):
         subprocess.run(["make", "TARGET=cooja", "clean"], cwd=node, stdout=log, stderr=log)
         cmd = ["make", "-j8", "TARGET=cooja", "pqc-node.cooja", f"PQCW_CFG={s}",
                f"PQCW_MAC={m}", f"PQCW_QBUF={q}", f"PQCW_DIAG={diag}"]
         if dgram:
             cmd.append(f"PQCW_RAW_DGRAM={dgram}")
-        if fwset.endswith("47"):
+        if fwset.endswith("47") or fwset in ("H47o", "E47", "I1", "I2"):
             cmd.append("PQCW_FIX47=1")
-        if fwset.startswith("F") or fwset.startswith("H"):
+        if fwset == "H47o":
+            cmd.append("PQCW_FIX_FAILED=0")
+        if burst is not None:
+            cmd.append(f"PQCW_BURST={burst}")
+        if fwset.startswith("F") or fwset.startswith("H") or fwset == "I2":
             cmd.append("PQCW_MESH=1")
         r = subprocess.run(cmd, cwd=node, stdout=log, stderr=log)
         if r.returncode != 0:
             sys.exit(f"firmware build failed: {s} {m} {q} (logs/fw_build_{fwset}.log)")
-        dst = os.path.join(FW_DIR, fw_name(s, m, q, diag, dgram)
-                           + FW_SUFFIX.get(fwset, "") + ".cooja")
+        sfx = FW_SUFFIX.get(fwset, "")
+        if burst is not None:
+            sfx = ("_mesh47" if fwset == "I2" else "_p47") + f"b{burst}"
+        dst = os.path.join(FW_DIR, fw_name(s, m, q, diag, dgram) + sfx + ".cooja")
         os.replace(os.path.join(node, "build", "cooja", "pqc-node.cooja"), dst)
         print("built", os.path.relpath(dst, ROOT))
 
@@ -354,6 +380,76 @@ def matrix(exp, seeds):
                              window=win, wall=MESH_WALL_S[mac], fwsfx="_mesh46",
                              all_cmds=["adm 1"] if adm else [], adm=adm, storm_extra=extra)
                     jobs.append(j)
+    elif exp in ("H47o", "F47"):
+        # H47o: the Experiment H TSCH runs with the Orchestra fix only. F47: the
+        # Experiment F TSCH storm (= Experiment H TSCH without admission) on the
+        # fixed firmware.
+        sfx = "_mesh47o" if exp == "H47o" else "_mesh47"
+        runs = H_RUNS if exp == "H47o" else [(x, 0) for x in F_SYSTEMS]
+        for seed in seeds:
+            if seed > H_SEEDS:
+                continue
+            for s, adm in runs:
+                mac, scen = "tsch", "storm"
+                win = MESH_WINDOWS[mac][scen]
+                extra = H_ADM_EXTRA_S[mac] if adm else 0
+                t = mesh_timing(mac, win, extra)
+                tag = s + ("_adm" if adm else "")
+                j = job(exp, scen, s, mac, 0, MESH_RX, seed, dgram=MESH_DGRAM[s],
+                        timeout=t["timeout"])
+                j.update(name=f"{scen}_{tag}_{mac}_s{seed}", mesh=True, heap="768M",
+                         window=win, wall=MESH_WALL_S[mac], fwsfx=sfx,
+                         all_cmds=["adm 1"] if adm else [], adm=adm, storm_extra=extra)
+                jobs.append(j)
+    elif exp == "E47":
+        for seed in seeds:
+            for prr in E47_PRRS:
+                for s in SYSTEMS:
+                    j = job("E47", "sweep", s, "tsch", 3, prr, seed)
+                    j.update(fwsfx="_p47")
+                    jobs.append(j)
+    elif exp == "Gdiag_all":
+        # Phase 4.7a: every guarded, attacked Experiment G run replayed with the
+        # diagnosis firmware (PQ-Frag transfer events).
+        for seed in seeds:
+            if seed > G_SEEDS:
+                continue
+            for mac in MACS:
+                j = job("Gdiag_all", "guard_atk", "kem_auth_pqfrag", mac, 3, 1.0, seed,
+                        init_cmds=["restart 2", f"rekey {G_REKEYS} {G_GAP_S}"],
+                        atk_cmds=["atk 12"], timeout=G_SIM_TIMEOUT[mac], diag=1)
+                j.update(fwsfx="_p46", all_cmds=["guard 1"])
+                jobs.append(j)
+    elif exp == "I1":
+        for seed in seeds:
+            if seed > I_SEEDS:
+                continue
+            for b in BURSTS:
+                for hops in HOPS:
+                    for prr in PRRS:
+                        for s in I1_SYSTEMS:
+                            j = job("I1", f"burst{b}", s, "tsch", hops, prr, seed,
+                                    dgram=I1_DGRAM[s])
+                            j.update(fwsfx=f"_p47b{b}", burst=b)
+                            jobs.append(j)
+    elif exp == "I2":
+        for seed in seeds:
+            if seed > I_SEEDS:
+                continue
+            for b in BURSTS:
+                for s, adm in I2_RUNS:
+                    mac, scen = "tsch", "storm"
+                    win = MESH_WINDOWS[mac][scen]
+                    extra = H_ADM_EXTRA_S[mac] if adm else 0
+                    t = mesh_timing(mac, win, extra, HDIAG_COOL_S)
+                    tag = s + ("_adm" if adm else "")
+                    j = job("I2", scen, s, mac, 0, MESH_RX, seed, dgram=MESH_DGRAM[s],
+                            timeout=t["timeout"])
+                    j.update(name=f"{scen}_{tag}_{mac}_b{b}_s{seed}", mesh=True,
+                             heap="768M", window=win, wall=MESH_WALL_S[mac],
+                             fwsfx=f"_mesh47b{b}", all_cmds=["adm 1"] if adm else [],
+                             adm=adm, storm_extra=extra, cool=HDIAG_COOL_S, burst=b)
+                    jobs.append(j)
     elif exp in ("H47", "Hdiag47"):
         # Phase 4.7a: Experiment H TSCH (4 systems, same timing, admission window
         # extension and seeds) on the fixed firmware; Hdiag47 = diagnosis runs.
@@ -404,8 +500,11 @@ def matrix(exp, seeds):
 # --------------------------------------------------------------------------
 # Execution
 # --------------------------------------------------------------------------
+RUN_TAG = ""
+
+
 def run_one(j, mem_max):
-    rd = os.path.join(RUNS_DIR, j["exp"], j["name"])
+    rd = os.path.join(RUNS_DIR, j["exp"] + RUN_TAG, j["name"])
     os.makedirs(rd, exist_ok=True)
     done = os.path.join(rd, "result.txt")
     if os.path.exists(done):
@@ -521,7 +620,8 @@ def run(exp, seeds, workers, mem_max, macs=None, match=None):
             and (match is None or match in j["name"])]
     t0 = time.time()
     n_ok = n_fail = 0
-    status = os.path.join(ROOT, "logs", f"run_{exp}{'_' + match if match else ''}.status")
+    status = os.path.join(ROOT, "logs",
+                          f"run_{exp}{RUN_TAG}{'_' + match if match else ''}.status")
     with open(status, "w") as st, cf.ThreadPoolExecutor(max_workers=workers) as ex:
         futs = [ex.submit(run_one, j, mem_max) for j in jobs]
         for i, f in enumerate(cf.as_completed(futs), 1):
@@ -672,7 +772,7 @@ def seed_range(s):
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("action", choices=["build", "run", "parse"])
-    p.add_argument("exp", nargs="?", choices=["A", "B", "C", "pilot", "Ddiag", "D", "D2", "E", "Areg", "A1152", "G", "Gdiag", "H", "Hdiag", "H47", "Hdiag47",
+    p.add_argument("exp", nargs="?", choices=["A", "B", "C", "pilot", "Ddiag", "D", "D2", "E", "Areg", "A1152", "G", "Gdiag", "H", "Hdiag", "H47", "Hdiag47", "H47o", "F47", "E47", "Gdiag_all", "I1", "I2",
                                             "F", "Fdiag"])
     p.add_argument("--fwset", default="base", help="firmware set to build: base, D, D2, F, Fdiag, G or H")
     p.add_argument("--seeds", default="1-20")
@@ -680,7 +780,10 @@ def main():
     p.add_argument("--mem-max", default="1200M")
     p.add_argument("--macs", help="comma-separated MAC filter, e.g. csma")
     p.add_argument("--match", help="run only jobs whose name contains this substring")
+    p.add_argument("--tag", default="", help="suffix of the run directory (logs/runs/<exp><tag>)")
     a = p.parse_args()
+    global RUN_TAG
+    RUN_TAG = a.tag
     if a.action == "build":
         build_firmware(a.fwset)
     elif a.action == "run":
