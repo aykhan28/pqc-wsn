@@ -45,7 +45,7 @@ The workspace is fully self-contained:
 | [`docs/LITERATURE_MATRIX.md`](docs/LITERATURE_MATRIX.md) | Comparative literature matrix and synthesis of common bottlenecks |
 | [`docs/RESEARCH_PROPOSALS.md`](docs/RESEARCH_PROPOSALS.md) | Three ranked, gap-driven research proposals |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Unified cross-layer architecture: KEM-Auth, PQ-Frag, adaptive controller, experimental matrix |
-| [`docs/RESULTS.md`](docs/RESULTS.md) | Phase 4 evaluation (20-seed multi-hop matrix, statistics, success criteria) Phase 4.5 (5-hop root cause, loss sweep, 20-node mesh, Cortex-M4 footprint) and Phase 4.6 (PQ-Frag DoS guard, re-keying admission control, baseline refresh) |
+| [`docs/RESULTS.md`](docs/RESULTS.md) | Phase 4 evaluation (20-seed multi-hop matrix, statistics, success criteria) Phase 4.5 (5-hop root cause, loss sweep, 20-node mesh, Cortex-M4 footprint) , Phase 4.6 (PQ-Frag DoS guard, re-keying admission control, baseline refresh) and Phase 4.7a (Orchestra defect diagnosis and fix, Experiment H on TSCH re-run) |
 
 Paper text extraction (PDFs in the git-ignored `papers/`, output to `logs/`):
 
@@ -136,6 +136,17 @@ python scripts/run_experiments.py run G --seeds 1-20      # Experiment G (active
 python scripts/run_experiments.py run H --seeds 1-10      # Experiment H (storm mitigation)
 python scripts/analyze_results.py                          # refreshed Phase 4 statistics, fig1-5
 python scripts/analyze_phase46.py                          # CSVs, figures 9-10
+```
+
+Phase 4.7a (TSCH storm diagnosis, Orchestra fix from contiki-ng/contiki-ng PR #3355):
+
+```bash
+python scripts/run_experiments.py build --fwset Hdiag47   # diagnosis build with PQCW_FIX47=1
+python scripts/run_experiments.py run Hdiag47 --seeds 1   # fix validation (storm + 600 s recovery)
+python scripts/run_experiments.py build --fwset H47       # Experiment H TSCH firmware with the fixes
+python scripts/run_experiments.py run H47 --seeds 1-10    # Experiment H on TSCH, re-run
+python scripts/analyze_phase47a.py                         # experiments/results/phase4_7a/
+python scripts/scan_orchestra_impact.py                    # impact of the defect on earlier TSCH runs
 ```
 
 ## License

@@ -81,8 +81,10 @@ MESH_T = {"csma": dict(join_max=600, warm=180, cool=180, deadline=300, margin=30
 MESH_WINDOWS = {"csma": {"storm": 30, "stagger": 300}, "tsch": {"storm": 120}}
 
 
-def mesh_timing(mac, window, extra=0):
+def mesh_timing(mac, window, extra=0, cool=None):
     t = dict(MESH_T[mac], window=window)
+    if cool:
+        t["cool"] = cool
     t["storm_max"] = window + t["deadline"] + t["margin"] + extra
     t["timeout"] = t["join_max"] + t["warm"] + t["storm_max"] + t["cool"] + 120
     return t
@@ -111,10 +113,18 @@ H_RUNS = (("baseline_sig", 0), ("kem_auth_pqfrag", 0), ("full_adaptive", 0),
 # admission runs get the missing 900 s. Runs without admission resolve every handshake
 # within ~1020 s, so their storm phase never reaches either limit.
 H_ADM_EXTRA_S = {"csma": 0, "tsch": 900}
+# Phase 4.7a, Step 1.1: TSCH storm diagnosis, seed 1, diagnosis firmware with full mote
+# logs and a 600 s recovery (cool-down) window instead of 300 s.
+HDIAG_RUNS = (("kem_auth_pqfrag", 0), ("full_adaptive", 1))
+HDIAG_COOL_S = 600
+# Phase 4.7a, Step 1.3: guarded handshakes that failed under attack in Experiment G,
+# replayed with the diagnosis firmware (PQ-Frag event trace); (MAC, seed).
+GDIAG_RUNS = (("csma", 1), ("csma", 11), ("tsch", 1), ("tsch", 10))
 H_SEEDS = 10
 # Firmware sets built from the Phase 4.6 sources keep their own names, so the
 # Phase 4 / 4.5 firmware stays reproducible.
-FW_SUFFIX = {"F": "_mesh", "Fdiag": "_mesh", "G": "_p46", "H": "_mesh46"}
+FW_SUFFIX = {"F": "_mesh", "Fdiag": "_mesh", "G": "_p46", "H": "_mesh46", "Hdiag": "_mesh46",
+             "Gdiag": "_p46", "Hdiag47": "_mesh47", "H47": "_mesh47"}
 
 
 # --------------------------------------------------------------------------
@@ -159,6 +169,17 @@ def fw_variants(fwset):
         v = [("kem_auth_pqfrag", m, "fair", 0, 0) for m in MACS]
     elif fwset == "H":
         v = [(s, m, "fair", 0, MESH_DGRAM[s]) for s in F_SYSTEMS for m in MACS]
+    elif fwset == "Hdiag47":
+        # Phase 4.7a: Hdiag with the PQCW_FIX47 fixes (validation of the fix).
+        v = [(s, "tsch", "fair", 1, MESH_DGRAM[s]) for s, _adm in HDIAG_RUNS]
+    elif fwset == "H47":
+        # Phase 4.7a: Experiment H TSCH firmware with the PQCW_FIX47 fixes.
+        v = [(s, "tsch", "fair", 0, MESH_DGRAM[s]) for s in F_SYSTEMS]
+    elif fwset == "Gdiag":
+        v = [("kem_auth_pqfrag", m, "fair", 1, 0) for m in MACS]
+    elif fwset == "Hdiag":
+        # Phase 4.7a: H mesh firmware + PQCW_TSD sampler and RPL/6LoWPAN INFO logs.
+        v = [(s, "tsch", "fair", 1, MESH_DGRAM[s]) for s, _adm in HDIAG_RUNS]
     elif fwset == "Fdiag":
         # Mesh firmware with uIP statistics and RPL/6LoWPAN INFO logs (Section 10 diagnosis).
         v = [(s, "csma", "fair", 1, MESH_DGRAM[s]) for s in F_SYSTEMS]
@@ -178,7 +199,9 @@ def build_firmware(fwset="base"):
                f"PQCW_MAC={m}", f"PQCW_QBUF={q}", f"PQCW_DIAG={diag}"]
         if dgram:
             cmd.append(f"PQCW_RAW_DGRAM={dgram}")
-        if fwset.startswith("F") or fwset == "H":
+        if fwset.endswith("47"):
+            cmd.append("PQCW_FIX47=1")
+        if fwset.startswith("F") or fwset.startswith("H"):
             cmd.append("PQCW_MESH=1")
         r = subprocess.run(cmd, cwd=node, stdout=log, stderr=log)
         if r.returncode != 0:
@@ -307,6 +330,13 @@ def matrix(exp, seeds):
                             timeout=G_SIM_TIMEOUT[mac])
                     j.update(fwsfx="_p46", all_cmds=[f"guard {guard}"] if guard else [])
                     jobs.append(j)
+    elif exp == "Gdiag":
+        for mac, seed in GDIAG_RUNS:
+            j = job("Gdiag", "guard_atk", "kem_auth_pqfrag", mac, 3, 1.0, seed,
+                    init_cmds=["restart 2", f"rekey {G_REKEYS} {G_GAP_S}"],
+                    atk_cmds=["atk 12"], timeout=G_SIM_TIMEOUT[mac], diag=1)
+            j.update(fwsfx="_p46", all_cmds=["guard 1"])
+            jobs.append(j)
     elif exp == "H":
         for seed in seeds:
             if seed > H_SEEDS:
@@ -324,6 +354,44 @@ def matrix(exp, seeds):
                              window=win, wall=MESH_WALL_S[mac], fwsfx="_mesh46",
                              all_cmds=["adm 1"] if adm else [], adm=adm, storm_extra=extra)
                     jobs.append(j)
+    elif exp in ("H47", "Hdiag47"):
+        # Phase 4.7a: Experiment H TSCH (4 systems, same timing, admission window
+        # extension and seeds) on the fixed firmware; Hdiag47 = diagnosis runs.
+        diag = exp == "Hdiag47"
+        runs = HDIAG_RUNS if diag else H_RUNS
+        for seed in seeds:
+            if seed > H_SEEDS:
+                continue
+            for s, adm in runs:
+                mac, scen = "tsch", "storm"
+                win = MESH_WINDOWS[mac][scen]
+                extra = H_ADM_EXTRA_S[mac] if adm else 0
+                cool = HDIAG_COOL_S if diag else None
+                t = mesh_timing(mac, win, extra, cool)
+                tag = s + ("_adm" if adm else "")
+                j = job(exp, scen, s, mac, 0, MESH_RX, seed, dgram=MESH_DGRAM[s],
+                        timeout=t["timeout"], diag=1 if diag else 0)
+                j.update(name=f"{scen}_{tag}_{mac}_s{seed}", mesh=True, heap="768M",
+                         window=win, wall=MESH_WALL_S[mac], fwsfx="_mesh47",
+                         all_cmds=["adm 1"] if adm else [], adm=adm, storm_extra=extra)
+                if cool:
+                    j["cool"] = cool
+                jobs.append(j)
+    elif exp == "Hdiag":
+        for seed in seeds:
+            for s, adm in HDIAG_RUNS:
+                mac, scen = "tsch", "storm"
+                win = MESH_WINDOWS[mac][scen]
+                extra = H_ADM_EXTRA_S[mac] if adm else 0
+                t = mesh_timing(mac, win, extra, HDIAG_COOL_S)
+                tag = s + ("_adm" if adm else "")
+                j = job("Hdiag", scen, s, mac, 0, MESH_RX, seed, dgram=MESH_DGRAM[s],
+                        timeout=t["timeout"], diag=1)
+                j.update(name=f"{scen}_{tag}_{mac}_s{seed}", mesh=True, heap="768M",
+                         window=win, wall=MESH_WALL_S[mac], fwsfx="_mesh46",
+                         all_cmds=["adm 1"] if adm else [], adm=adm, storm_extra=extra,
+                         cool=HDIAG_COOL_S)
+                jobs.append(j)
     elif exp == "E":
         for seed in seeds:
             for mac in MACS:
@@ -350,7 +418,7 @@ def run_one(j, mem_max):
            "--timeout-s", str(j["timeout"]), "--title", j["name"],
            "-o", os.path.join(rd, "sim.csc")]
     if j.get("mesh"):
-        t = mesh_timing(j["mac"], j["window"], j.get("storm_extra", 0))
+        t = mesh_timing(j["mac"], j["window"], j.get("storm_extra", 0), j.get("cool"))
         gen += ["--mesh", "--mesh-rx", str(MESH_RX), "--join-max-s", str(t["join_max"]),
                 "--warm-s", str(t["warm"]), "--window-s", str(t["window"]),
                 "--storm-max-s", str(t["storm_max"]), "--cool-s", str(t["cool"])]
@@ -604,7 +672,7 @@ def seed_range(s):
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("action", choices=["build", "run", "parse"])
-    p.add_argument("exp", nargs="?", choices=["A", "B", "C", "pilot", "Ddiag", "D", "D2", "E", "Areg", "A1152", "G", "H",
+    p.add_argument("exp", nargs="?", choices=["A", "B", "C", "pilot", "Ddiag", "D", "D2", "E", "Areg", "A1152", "G", "Gdiag", "H", "Hdiag", "H47", "Hdiag47",
                                             "F", "Fdiag"])
     p.add_argument("--fwset", default="base", help="firmware set to build: base, D, D2, F, Fdiag, G or H")
     p.add_argument("--seeds", default="1-20")

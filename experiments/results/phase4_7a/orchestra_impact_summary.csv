@@ -1,0 +1,15 @@
+exp,tsch_runs,nodes,net_counters,full_log,runs_with_switch_after_first,psw_after_first_mean,psw_after_first_max,rpl_parent_switch_lines_mean,tsch_queue_full_errors_mean,dao_max_rtx_repairs_mean,hs_ok,hs_fail
+A,480,6,0,0,,,,,,,400,80
+A1152,160,4,0,0,,,,,,,160,0
+Areg,24,4,0,0,,,,,,,24,0
+B,20,2,0,0,,,,,,,10,10
+C,60,4,0,0,,,,,,,60,0
+D,100,6,0,0,,,,,,,80,20
+D2,20,6,0,0,,,,,,,20,0
+Ddiag,4,6,0,1,,,,5.0,0.0,0.0,0,4
+E,240,4,0,0,,,,,,,221,19
+F,30,20,0,0,,,,,,,137,433
+Fdiag,1,20,0,1,,,,277.0,1696.0,104.0,5,14
+G,80,4,1,0,0.0,0.0,0.0,,,,167,73
+H,40,20,1,0,40.0,231.7,471.0,,,,174,586
+Hdiag,2,20,1,1,2.0,344.0,398.0,363.0,3139.5,140.5,8,30

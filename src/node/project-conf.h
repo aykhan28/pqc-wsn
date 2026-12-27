@@ -51,6 +51,11 @@ extern struct orchestra_rule eb_per_time_source, unicast_per_neighbor_rpl_ns_pr3
 #define ORCHESTRA_CONF_RULES { &eb_per_time_source, &unicast_per_neighbor_rpl_ns_pr3355, &default_common }
 #endif
 #define IEEE802154_CONF_PANID 0x81a5
+#if PQCW_DIAG
+/* Phase 4.7a diagnosis: log Orchestra neighbour add/remove (pqc-node.c), then
+   run orchestra_callback_neighbor_updated. */
+#define NETSTACK_CONF_DS6_NEIGHBOR_UPDATED_CALLBACK pqcw_diag_nbr_updated
+#endif
 /* Phase 4.6: count TSCH leaves (pqc-node.c), then run the default handler. */
 #define TSCH_CALLBACK_LEAVING_NETWORK pqcw_net_tsch_leave
 #endif

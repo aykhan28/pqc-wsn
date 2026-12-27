@@ -506,10 +506,13 @@ link-stats ETX, `queuebuf_numfree()`, a parent-switch callback and `tsch_is_asso
 A forged packet cannot trigger it any more than it can inflate ETX (Section 3.5); jamming
 can delay re-keying by at most `max_defer`. Unit tests are in `tests/test_controller.c`;
 Experiment H (`docs/RESULTS.md`, Section 13) evaluates it in the 20-node storm: on CSMA it
-raises the storm HSR from 34 % to 56 % and background PDR from 35 % to 62 % at the cost of
-a 1.8× longer re-keying phase. On TSCH it does not help, because the signals are reactive and
-synchronisation, once lost on the minimal schedule, is not restored by deferral; TSCH needs
-proactive, schedule-aware pacing instead.
+raises background PDR during the storm from 35 % to 62 % (significant) and the storm HSR from
+34 % to 56 % (borderline, not significant after the Holm correction, p_Holm = 0.061) at the
+cost of a 1.8× longer re-keying phase. On TSCH, the Phase 4.6 runs showed no benefit, but that
+was caused by an Orchestra scheduler defect (contiki-ng/contiki-ng issue #3354), not by the
+controller. With the upstream fix (PR #3355, Phase 4.7a, `docs/RESULTS.md` Section 14.5)
+admission raises TSCH storm PDR from 38 % to 57 % (significant) and HSR from 39 % to 51 %
+(not significant after the Holm correction), at a 1.9× longer re-keying phase.
 
 ---
 
@@ -532,7 +535,7 @@ the same transport as (a), to quantify the migration cost.
 | Factor | Levels |
 |---|---|
 | Topology | linear 1, 2, 3, 4, 5 hops; random 25-node grid (secondary) |
-| MAC | CSMA (always-on), TSCH (6TiSCH minimal + Orchestra) |
+| MAC | CSMA (always-on), TSCH with Orchestra (EB 397, receiver-based unicast 17, common 31 slots; from Phase 4.7a with the rpl_ns rule fix of contiki-ng/contiki-ng PR #3355) |
 | Link quality | Cooja UDGM-distance-loss success ratio `{1.0, 0.9, 0.8, 0.7}` |
 | `Le` (fixed systems) | 512, 768, 1024 |
 | Link-layer security | none, AES-CCM-8 |

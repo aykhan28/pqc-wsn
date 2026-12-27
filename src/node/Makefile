@@ -72,6 +72,14 @@ ifeq ($(PQCW_MAC),tsch)
   ifeq ($(PQCW_FIX47),1)
     PROJECT_SOURCEFILES += orchestra-rule-unicast-rpl-ns-pr3355.c
   endif
+  # Phase 4.7a Experiment I: TSCH burst mode (TSCH_CONF_BURST_MAX_LEN) and a
+  # link-time probe that counts burst slots coinciding with Orchestra cells.
+  PQCW_BURST ?= 0
+  ifneq ($(PQCW_BURST),0)
+    CFLAGS += -DTSCH_CONF_BURST_MAX_LEN=$(PQCW_BURST) -DPQCW_BURST_PROBE=1
+    PROJECT_SOURCEFILES += pqcw-burst-probe.c
+    LDFLAGS += -Wl,--wrap,tsch_packet_set_frame_pending -Wl,--wrap,tsch_packet_get_frame_pending
+  endif
 else ifeq ($(PQCW_MAC),csma)
   MAKE_MAC = MAKE_MAC_CSMA
   CFLAGS += -DPQCW_TSCH=0

@@ -1,4 +1,4 @@
-# Phase 4, 4.5 and 4.6 Results
+# Phase 4, 4.5, 4.6 and 4.7a Results
 
 > **Correction notice (Phase 4.5).** Phase 4 reported that standard 6LoWPAN (systems (a)
 > and (b)) never completes a 5-hop handshake and attributed this to multi-hop fragmentation
@@ -18,6 +18,11 @@ This document reports the Phase 4 evaluation of the unified PQC-WSN stack
 - **Phase 4.5, Sections 8–11:** root-cause diagnosis of the 5-hop collapse, a
   channel-loss sweep, a 20-node RPL mesh with background traffic and a re-keying storm,
   and the Cortex-M4 memory footprint.
+- **Phase 4.7a, Section 14:** diagnosis of the TSCH storm results, which uncovered a
+  defect in the Orchestra scheduler rule used by all TSCH runs (contiki-ng/contiki-ng
+  issue #3354, fixed by PR #3355), the corrected Experiment H on TSCH, and two
+  implementation findings for PQ-Frag. Limitation L10 lists the earlier results the
+  defect may affect.
 - **Phase 4.6, Sections 12–13:** PQ-Frag DoS protection under an active adversary,
   congestion-aware admission control in the 20-node storm, and the refresh of Sections 2–5
   and Fig. 1–4 with the corrected 1152-byte baselines.
@@ -36,6 +41,10 @@ footprint analysis.
 Phase 4.6 adds 560 Cooja simulations (A1152 320, G 160, H 80), all of which completed. Ten
 TSCH admission runs with a too-short storm phase were discarded and repeated
 (Section 13.1); they are not counted.
+
+Phase 4.7a adds 52 Cooja simulations (diagnosis 12, H47 40), all of which completed. Two
+validation runs of an interim fix variant (replaced by the upstream PR #3355 logic before
+any result was used) were discarded and are not counted.
 
 All numbers are reproducible from the committed scripts and CSV files (Section 7).
 The complete per-cell and per-test tables are in
@@ -151,6 +160,8 @@ whole network, as the sum over all nodes.
 | Total Phase 4 (A, B, C) | 1,160 | 1,720 | 1,160 | 0 |
 | G (Phase 4.6): 4 guard/attack scenarios × 2 MACs × 20 seeds, 3 handshakes each | 160 | 480 | 160 | 0 |
 | H (Phase 4.6): 4 systems × 2 MACs × 10 seeds, 20-node storm, 19 handshakes each | 80 | 1,520 | 80 | 0 |
+| Diagnosis (Phase 4.7a): Hdiag (2 runs × 3 instrumentation versions), Gdiag 4, Hdiag47 2 | 12 | 164 | 12 | 0 |
+| H47 (Phase 4.7a): Experiment H on TSCH with the Orchestra fix, 4 systems × 10 seeds | 40 | 760 | 40 | 0 |
 
 - "Failed" means the simulator run itself failed, not the handshake.
 - A run is OK when its test script terminates normally.
@@ -477,15 +488,31 @@ energy than (a) over all 12 cells. The #2 thresholds were defined for KEM-Auth (
      restores 70 % (CSMA) and 78 % (TSCH) HSR and lets no forged block into a
      reassembled message; amplification falls to 2.5–2.9× and honest energy by 27–31 %.
    - Without attack it costs 18–22 % bytes, 17–19 % energy and 15 % median latency.
-9. **Reactive admission control mitigates the storm on CSMA but not on TSCH (Phase 4.6,
-   Section 13).**
+9. **Reactive admission control mitigates the storm on CSMA (Phase 4.6, Section 13) and,
+   with the corrected Orchestra rule, on TSCH (Phase 4.7a, Section 14.5).**
    - On CSMA, deferring starts while the parent link, queue or route is congested raises
-     storm HSR from 33.7 % to 55.8 % and background PDR from 35 % to 62 %, eliminates
+     background PDR during the storm from 35 % to 62 % (p_Holm = 0.014) and storm HSR from
+     33.7 % to 55.8 % (borderline, not significant after the Holm correction:
+     p_Holm = 0.061), eliminates
      transport-level failures and restores 96 % PDR after re-keying; the re-keying phase
      lasts 1.8× longer.
-   - On TSCH, synchronisation is lost and not recovered for every system, with or
-     without admission (HSR 19.5 % vs. 20.5 %). Network-wide re-keying on TSCH must be paced
-     proactively from the schedule capacity.
+   - On TSCH, the Phase 4.6 result (no recovery for any system, HSR 19.5 % vs. 20.5 %) was
+     caused by an Orchestra scheduler defect (finding 10). With the fix (Section 14.5),
+     admission raises TSCH storm PDR from 37.6 % to 57.2 % (p_Holm = 0.017) and HSR from
+     39.0 % to 51.1 % (not significant after the Holm correction, p_Holm = 0.30), at a 1.9×
+     longer re-keying phase, i.e. qualitatively the same effect as on CSMA.
+10. **The TSCH mesh results of Phases 4.5–4.6 were limited by an Orchestra defect, not by
+    TSCH or the protocols (Phase 4.7a, Section 14).**
+   - The Orchestra RPL non-storing rule removes the Tx cell of a former time source that is
+     still a neighbour and keeps queueing frames for it (contiki-ng/contiki-ng issue
+     #3354). After the parent switches of a re-keying storm these frames hold the shared
+     queue buffers, DAO-ACKs are lost and nodes leave TSCH; the network does not recover.
+   - With the upstream fix (PR #3355), cool-down PDR rises from 20–30 % to 65–88 % and HSR
+     from 19–27 % to 31–52 % for all systems (40 runs). Chain results are not affected
+     (limitation L10).
+   - Two PQ-Frag implementation findings: the guard costs 18 % bytes without attack,
+     94 % of it from the per-block authentication field; forged NACKs exhaust the 8-round
+     budget, and this failure was not signalled on the feedback path (fixed).
 
 ### 6.2 Limitations
 
@@ -500,6 +527,7 @@ energy than (a) over all 12 cells. The #2 thresholds were defined for KEM-Auth (
 | L7 | The Cortex-M4 footprint covers the PQC handshake, transport and controller, not Contiki-NG, the radio driver or interrupt stacks; the m4fstack figures combine our static analysis with stack and code sizes published by pqm4. |
 | L8 | Experiment G uses a lossless 3-hop chain with one adversary at the middle relay. The guard is keyless: it binds fragments to the anchor carried in the first block, so it detects injection and replay but not an on-path node that drops or rewrites the anchor itself; dropping attacks are out of scope and reduce to loss. |
 | L9 | Experiment H uses the single Experiment F layout and storm window, and fixed admission thresholds (not tuned per network); with 10 runs per cell only the CSMA storm and cool-down PDR and HSR vs. (a) remain significant after the Holm correction (HSR vs. (d): p = 0.002, p_Holm = 0.061). |
+| L10 | **Orchestra defect (Section 14.1).** All TSCH runs of Phases 4–4.6 use the unpatched Orchestra RPL non-storing rule (contiki-ng/contiki-ng issue #3354), which strands unicast frames to a former time source after an RPL parent switch. Impact scan over the existing logs (`scripts/scan_orchestra_impact.py`, `experiments/results/phase4_7a/orchestra_impact_*.csv`; the old CSVs are unchanged): **affected** are the TSCH mesh results, i.e. Experiment F on TSCH (Section 10, TSCH bars of Fig. 7, the TSCH recovery analysis of Section 10.3) and Experiment H on TSCH (Section 13, TSCH panels of Fig. 10, the TSCH part of finding 9): every Experiment H TSCH run has parent switches after the initial parent selection (40/40, mean 232 per run), and the Experiment F diagnosis run shows 1,696 TSCH queue-full errors and 104 DAO max-rtx repairs. Section 14.5 replaces the Experiment H TSCH results; Experiment F on TSCH was not re-run. **Not affected** are the 1,184 TSCH chain runs (A, A1152, Areg, B, C, D, D2, E, G): in a linear chain each node has one possible parent, Experiment G records 0 parent switches after the initial selection in all 80 TSCH runs, and the 5-hop diagnosis runs (Ddiag) show 0 TSCH queue-full errors and 0 DAO max-rtx repairs. The logs cannot exclude a contribution to the 19 TSCH handshake failures of Experiment E at RX ≤ 0.75, where a node that loses its only parent changes its time source. CSMA results do not use Orchestra and are not affected. |
 
 ## 7. Reproduction and Artefacts
 
@@ -565,6 +593,8 @@ directory (the regression runs used a separate `build/fw_v45`).
 | `experiments/results/F_runs.csv`, `F_nodes.csv`, `summary_F.csv`, `summary_F_tests.csv`, `F_diag.csv` | Mesh runs, per-node outcomes, statistics, diagnosis counters (Section 10) |
 | `experiments/results/m4_components.csv`, `m4_systems.csv`, `m4_fit.csv`, `m4_stack_validation.csv` | Cortex-M4 footprint (Section 11) |
 | `figures/fig6_loss_sweep`, `fig7_mesh_20node`, `fig8_cortex_m4_footprint` | Figures 6–8 |
+| `experiments/results/phase4_7a/H47_*.csv`, `summary_H47_tsch*.csv`, `summary_H46_tsch_recomputed.csv`, `H47_vs_H46_tsch.csv`, `H47_orchestra_fallback.csv` | Experiment H on TSCH with the Orchestra fix, comparison with Phase 4.6 (Section 14.5; `scripts/analyze_phase47a.py`) |
+| `experiments/results/phase4_7a/orchestra_impact_runs.csv`, `orchestra_impact_summary.csv` | Impact scan of the Orchestra defect over all earlier TSCH runs (L10; `scripts/scan_orchestra_impact.py`) |
 
 All figures use a validated colour-blind-safe palette with redundant hatching or markers.
 
@@ -907,6 +937,10 @@ the re-keying phase in both scenarios.
   send packet", queue 7/8 or global 8/8), and 9 nodes still have no route. This explains
   why the TSCH background PDR stays low after the storm. Only one TSCH run was
   instrumented; the same pattern in the other TSCH runs is inferred from their PDR.
+  **Phase 4.7a correction:** the stranded per-neighbour queue is the signature of an
+  Orchestra scheduler defect (contiki-ng/contiki-ng issue #3354, Section 14.1), not of
+  the handshake load alone; the TSCH recovery result of this section is affected
+  (limitation L10).
 - The failure mode is therefore control-plane collapse caused by the handshake volume,
   not loss of the background packets themselves. Smaller handshakes reduce the load
   ((c) ranks first in Section 10.2) but do not prevent the collapse. A deployment should spread re-keying (stagger) and could pin parents during
@@ -1185,8 +1219,9 @@ firmware without admission reproduces all 60 Experiment F storm runs exactly (HS
 background PDR per seed, CSMA and TSCH), so the health counters do not perturb the network.
 
 **CSMA: admission control turns the storm into a partial recovery.**
-- HSR rises from 33.7 % to 55.8 % (vs. (d): p = 0.002, p_Holm = 0.061, δ = 0.81; vs. (a):
-  p_Holm = 0.0096, δ = 0.96). The gain comes from the deep subtree: depth-2 sensors
+- HSR rises from 33.7 % to 55.8 %. Against (d) without admission this difference is
+  borderline and not statistically significant after the Holm correction (p = 0.002,
+  p_Holm = 0.061, δ = 0.81); against (a) it is significant (p_Holm = 0.0096, δ = 0.96). The gain comes from the deep subtree: depth-2 sensors
   succeed in 90 % of handshakes (52.5 % without admission), depth 3 in 56.7 % (10 %),
   depths 4–5 in 13–20 % (0–4 %).
 - Background traffic suffers much less. Storm PDR is 62.2 % vs. 35.3 % (p_Holm = 0.014,
@@ -1208,7 +1243,8 @@ background PDR per seed, CSMA and TSCH), so the health counters do not perturb t
   extra energy per node rises by 37 % (116 vs. 85 mJ, n.s.), because more handshakes run
   to completion over a longer phase.
 
-**TSCH: admission control does not prevent the collapse.**
+**TSCH: admission control does not prevent the collapse** *(Phase 4.6 firmware;
+superseded by Section 14.5, see the correction at the end of this section).*
 - HSR is unchanged (19.5 % vs. 20.5 %, n.s.), and so are storm PDR (31.5 % vs. 26.1 %) and
   cool-down PDR (26.8 % vs. 23.4 %). No HSR or PDR difference between any two TSCH
   systems is significant after the Holm correction.
@@ -1220,9 +1256,265 @@ background PDR per seed, CSMA and TSCH), so the health counters do not perturb t
   16.7 with admission vs. 17.2 without (n.s.). After the last handshake has resolved,
   background PDR stays at 20–30 % for all systems through the 300 s cool-down, i.e. the
   network does not recover even without handshake load (as in Section 10).
-- Our interpretation: the signals are reactive. Handshakes started while the network is
-  still calm desynchronise nodes on the single shared cell of the 6TiSCH minimal schedule,
-  and once synchronisation is lost, deferring the remaining handshakes cannot restore it.
-  Preventing the TSCH collapse needs proactive pacing (a network-wide re-keying rate set
-  from the schedule capacity) or dedicated cells for bulk transfers (a scheduling
-  function); both are outside the scope of a per-node controller.
+- **Superseded (Phase 4.7a, Section 14).** The Phase 4.6 interpretation attributed this
+  to reactive signals and "the single shared cell of the 6TiSCH minimal schedule". That
+  was wrong: all TSCH runs use Orchestra (EB 397, receiver-based unicast 17, common 31
+  slots), not the minimal schedule. The missing recovery is caused by a defect of the
+  Orchestra RPL non-storing rule (contiki-ng/contiki-ng issue #3354): after an RPL parent
+  switch, unicast frames to the former parent are queued for a removed Tx cell and never
+  sent, they hold the 8 shared queue buffers, DAO-ACKs are lost, nodes detach and leave
+  TSCH. The TSCH results of this section therefore measure the defective scheduler rule
+  and are replaced by Section 14.5, which repeats them with the fix (PR #3355).
+
+## 14. Phase 4.7a: TSCH Storm Diagnosis and Corrections
+
+Phase 4.7a was planned as a TSCH burst-mode sub-matrix (Orchestra with
+`TSCH_CONF_BURST_MAX_LEN` 4 and 8). Before it, four diagnostic checks were run on the
+Phase 4.6 results (Sections 14.1–14.4). The first one found an implementation defect in
+the Orchestra rule used by every TSCH run, so the burst matrix was postponed, the defect
+was fixed, and the TSCH part of Experiment H was re-run (Section 14.5). The burst matrix
+itself is not part of this section.
+
+### 14.1 Why TSCH does not recover after the storm: an Orchestra defect
+
+**Scheduler.** All TSCH runs of Phases 4–4.6 use Orchestra (`MODULES += os/services/orchestra`,
+default rule set of Contiki-NG develop @ b6492b2), not the 6TiSCH minimal schedule:
+
+| Rule | Slotframe | Length | Cells |
+|---|---|---|---|
+| `eb_per_time_source` | 0 | 397 | 1 Tx (own EB), 1 Rx (time source's EB) |
+| `unicast_per_neighbor_rpl_ns` | 1 | 17 | receiver-based (`ORCHESTRA_UNICAST_SENDER_BASED` = 0): Rx at hash(self), shared Tx at hash(neighbour) |
+| `default_common` | 2 | 31 | 1 shared Tx/Rx cell (broadcast, RPL control, fallback) |
+
+The hash is the last link-layer address byte (`ORCHESTRA_LINKADDR_HASH`), without the
+collision-free option, so in the 20-node layout nodes 1/18, 2/19 and 3/20 share a unicast
+timeslot. Other TSCH settings: keep-alive 12 s, desynchronisation threshold 120 s,
+8 queue entries per neighbour, 8 queue buffers ((c), (d)) or 24 ((a)), no link-layer
+security, burst mode off (`TSCH_CONF_BURST_MAX_LEN` = 0).
+
+**Method.** Seed 1 of the TSCH storm for (c) and (d) + admission was replayed with a
+diagnosis build (`PQCW_DIAG=1`, `logs/runs/Hdiag`) that prints every 10 s the TSCH
+association, time source, RPL parent and rank, free queue buffers, the global, EB and
+per-neighbour queue lengths and whether a unicast Tx cell exists to each queued neighbour,
+plus every DS6 neighbour addition and removal. A 600 s recovery phase without handshakes
+was appended after the storm. The handshake traces (`PQCW_HS`) are identical to the
+Experiment H runs (same md5), so the instrumentation does not change the runs.
+
+**Observation.**
+
+| Run | Phase | Persistent per-neighbour queues (≥ 90 % of the phase) | Packets held in them | Mean global queue per node |
+|---|---|---|---|---|
+| (c) | warm-up | 2 | 10 | 0.60 |
+| (c) | storm | 3 | 21 | 3.16 |
+| (c) | recovery (600 s) | 18 | 91 of 152 buffers | 4.51 |
+| (d) + adm. | warm-up | 2 | 11 | – |
+| (d) + adm. | storm | 5 | 31 | – |
+| (d) + adm. | recovery (600 s) | 10 | 65 | – |
+
+- Every persistent queue belongs to a neighbour **without a unicast Tx cell**
+  (`txl = 0`, no Tx link at its receiver timeslot), and none of those neighbours was ever
+  removed from the DS6 neighbour table (86 additions, 0 removals).
+- Each such queue starts at a **time-source change** of the sending node to another parent
+  while the old time source stays a neighbour; e.g. node 4 switched from 9 to 7 at
+  t = 191 s and its packets to 9 are stranded from then on (also 20: 2→18, 9: 4→13,
+  7: 8→11).
+- EBs and keep-alives are not starved by queue priority: the EB queue never holds more
+  than 1 frame. Of the 21 TSCH leaves after the warm-up, 20 occur on nodes that have no
+  RPL parent and therefore no time source (detached nodes send no keep-alive), and 1 on a
+  node with no free queue buffer.
+- During recovery, nodes fall into three classes: without an RPL parent (PDR 0),
+  relays whose buffers are held by stranded packets (global queue ≈ 7, PDR 15–85 %), and
+  wedged nodes (no transmission at all, 0 free buffers; nodes 13 and 18 in run (c)).
+
+**Root cause.** In `orchestra-rule-unicast-per-neighbor-rpl-ns.c` (develop @ b6492b2):
+
+1. `neighbor_updated()` adds a shared Tx cell at hash(neighbour) for every DS6 neighbour,
+   and `new_time_source()` adds one for the new time source as well.
+2. On a time-source change, `new_time_source()` calls `remove_uc_link(old)`, which removes
+   **all** links at the old time source's timeslot (`tsch_schedule_remove_link_by_offsets`),
+   although the old time source is usually still a DS6 neighbour (and may share the
+   timeslot with another neighbour).
+3. `select_packet()` assigns every unicast data frame to the unicast slotframe at
+   hash(receiver) without checking that a Tx cell exists there. Frames to that neighbour
+   are therefore queued, never transmitted and never dropped.
+
+The stranded frames occupy queue buffers, which are a shared pool of 8. With TSCH and RPL
+the time source follows the preferred parent, so every parent switch to another neighbour
+can strand a neighbour queue. Downward DAO-ACKs and source-routed packets to the old
+parent are lost, RPL reports "local repair (DAO max rtx)" (88 and 129 times in the two
+storms, 32 and 32 in recovery), nodes detach, a detached node has no time source and
+sends no keep-alive, and 120 s later it leaves TSCH (desynchronisation). Since nothing
+releases the stranded buffers, the network does not recover when the load ends. This is
+an implementation defect of the scheduler rule, not a capacity limit of TSCH and not a
+property of the handshake protocols: the handshake storm only triggers the parent
+switches that expose it.
+
+**Upstream status.** The defect is reported as contiki-ng/contiki-ng issue
+[#3354](https://github.com/contiki-ng/contiki-ng/issues/3354) ("Orchestra rpl_ns: unicast
+to a former time source is never sent and blocks the whole TSCH queue"), with fix
+[PR #3355](https://github.com/contiki-ng/contiki-ng/pull/3355) ("Orchestra rpl_ns: do not
+stall unicast to neighbors without a Tx link"). Both were opened by the author of this
+work; at the time of writing (2026-12-26) both are open, the PR is not merged and has no
+review, and the develop branch (b6492b2, the version vendored under `third_party/`) still
+contains the defect. Related older issues on the same rule are
+[#1548](https://github.com/contiki-ng/contiki-ng/issues/1548) (unicast fallback and
+keep-alive handling in `new_time_source`) and
+[#889](https://github.com/contiki-ng/contiki-ng/issues/889) (Orchestra improvement
+proposal); neither addresses the removal of a still-needed Tx cell.
+
+**Fix used from Phase 4.7a on.** `src/node/orchestra-rule-unicast-rpl-ns-pr3355.c` is the
+develop rule with PR #3355 applied unchanged (`third_party/` is not modified), enabled with
+`PQCW_FIX47=1` through `ORCHESTRA_CONF_RULES`:
+
+- `select_packet()` claims a unicast frame only if a Tx cell exists at hash(receiver)
+  (`has_tx_link_to()`); otherwise the frame falls through to `default_common`.
+- `new_time_source()` removes the old time source's cell only if the old time source is
+  no longer a DS6 neighbour (`uip_ds6_nbr_ll_lookup() == NULL`).
+
+The only additions to the PR are the renamed rule symbol and a counter of frames that fall
+through to the common slotframe (`PQCW_ORC` lines). The PR does not add reference
+counting of shared cells; a cell that serves two neighbours with the same hash can still
+be removed when one of them leaves, but frames to the other one then fall through to the
+common slotframe instead of being stranded. Slotframe lengths, channel offsets and the
+receiver-based mode are unchanged.
+
+**Validation (2 runs, `logs/runs/Hdiag47`, same seed, storm and 600 s recovery).**
+
+| Run | Firmware | Handshakes OK (of 19) | Background PDR warm-up / storm / recovery | Persistent queues storm / recovery | TSCH "can't send packet" | DAO max-rtx repairs | Frames to the common slotframe |
+|---|---|---|---|---|---|---|---|
+| (c) | Phase 4.6 | 5 | 99.7 / 38.4 / 35.8 % | 3 / 18 | 2491 | 120 | – |
+| (c) | PR #3355 | 11 | 100 / 61.6 / 98.9 % | 0 / 0 | 760 | 73 | 0 |
+| (d) + adm. | Phase 4.6 | 3 | 99.7 / 44.3 / 41.2 % | 5 / 10 | 3788 | 161 | – |
+| (d) + adm. | PR #3355 | 10 | 100 / 63.7 / 80.6 % | 0 / 0 | 958 | 94 | 0 |
+
+With the fix, no neighbour queue is stranded in any phase and no node is wedged. The
+network recovers after the storm ((c): 98.9 % PDR in the recovery phase). No frame needed
+the common-slotframe fallback in these runs: no DS6 neighbour was removed, so the guarded
+`remove_uc_link()` never ran and every time source kept its Tx cell. The remaining
+"can't send packet" events are genuine queue-full drops during the storm. TSCH leaves
+still occur (10 and 23); all of them are on nodes that lost their RPL parent in the
+storm (no time source), none on a node with exhausted buffers (Section 14.5).
+
+### 14.2 Guard overhead without attack (Experiment G)
+
+Without an attacker the guarded PQ-Frag sends 18–22 % more bytes and uses 17–19 % more
+radio energy than the unguarded one (Section 12.2). The overhead is deterministic on TSCH
+and is broken down below for one 3-hop handshake (block payload 141 B unguarded, 121 B
+guarded; M1 1593 B, M2 1574 B, M3 22 B).
+
+| Component | Unguarded | Guarded | Δ bytes | Share of Δ |
+|---|---|---|---|---|
+| Handshake payload | 3189 B | 3189 B | 0 | 0 % |
+| Blocks (M1/M2/M3) | 12/12/1 | 14/14/1 | – | – |
+| Per-block guard field (anchor 8 + chain link 8 + length 2 + block payload 2 B) | – | 29 × 20 B | +580 B | 94.2 % |
+| Extra block headers (4 extra blocks × 6 B) | – | – | +24 B | 3.9 % |
+| ACK anchor echo (3 ACKs × 4 B) | – | – | +12 B | 1.9 % |
+| NACKs and extra rounds | 0 | 0 | 0 | 0 % |
+| **Total on TSCH** | **3357 B** | **3973 B** | **+616 B (+18.3 %)** | 100 % |
+
+- The overhead is the per-block authentication field (94 %) and the smaller block payload
+  it leaves, which needs 4 more blocks (2 per long message). The guard opens no extra round
+  and sends no extra NACK without an attacker.
+- On CSMA, the difference is 842 B: the same 616 B plus 226 B of additional MAC-layer
+  retransmissions of the 4 extra blocks (mean 3797 B unguarded vs. 4640 B guarded).
+- Radio energy follows the MAC bytes: +16.9 % energy for +17.3 % MAC bytes
+  (10871 → 12752 B), and +16 frames = 4 blocks × 2 frames × 2 honest transmitters.
+
+### 14.3 Failures of the guarded PQ-Frag under attack (Experiment G)
+
+All 31 failed guarded handshakes under attack (18 CSMA, 13 TSCH, of 80) end with
+`FAIL_DEADLINE` and no restart. Four of them (CSMA seeds 1 and 11, TSCH seeds 1 and 10)
+were replayed with the diagnosis build (`logs/runs/Gdiag`, identical handshake traces):
+
+- **Cause: round exhaustion by forged NACKs.** Each forged NACK that reaches the sender
+  after a round opens a new round. The guard rate-limits NACKs per round and bounds the
+  amplification, but every accepted NACK still uses up one of the 8 rounds
+  (`PQF_MAX_ROUNDS`); on CSMA the 8 rounds are spent in about 6 s.
+- **CSMA (18):** M1 is exhausted (`rounds_i` = 8) and the responder never completes.
+- **TSCH (13):** M1 and M2 are delivered and both sides derive the key, but the single-block
+  M3 is exhausted before the genuine ACK arrives (about 2.5 s later); the late ACK is
+  ignored (`rounds_i` 9 or 16).
+- **Implementation defect (fixed in Phase 4.7a):** `pqf_tx_on_feedback()` reports the
+  exhaustion as `PQF_EV_FAILED`, but `pqc-node.c` handled only `DONE` and `RESEND` on the
+  feedback path. The transfer then stayed failed silently and the handshake hung until its
+  300 s / 900 s deadline instead of failing at once with `FAIL_TX` (or restarting). In
+  Experiment G restarts are off, so the HSR is the same either way; only the failure time
+  differs. `PQCW_FIX47=1` now handles it like an RTO failure. In the mesh it is rare (0
+  and 2 occurrences in the two diagnosis runs).
+- The guard design is not changed in Phase 4.7a. A NACK budget that does not consume
+  rounds (or an authenticated NACK) would remove the remaining lever; this is left for a
+  later phase.
+
+### 14.4 Wording of the CSMA admission result
+
+The CSMA HSR difference between (d) + admission and (d) (p = 0.002, p_Holm = 0.061) was
+not stated explicitly as non-significant. Section 13.2, finding 9 and
+`docs/ARCHITECTURE.md` Section 3.6 now state it as "borderline, not statistically
+significant after the Holm correction".
+
+### 14.5 Experiment H on TSCH with the fix
+
+**Setup.** Identical to the Experiment H TSCH runs (Section 13.1): same layout, UDGM RX
+0.90, background traffic, storm start window (120 s), seeds 1–10, measurement windows
+(storm limit 1320 s; 2220 s for (d) + admission), 300 s cool-down, admission parameters,
+QUEUEBUF, no link-layer security, burst mode off, guard off. The **only differences** are
+the two `PQCW_FIX47` fixes (firmware `*_mesh47.cooja`): the Orchestra rule with PR #3355
+and the PQ-Frag feedback-path failure handling. Orchestra slotframes (397/17/31) and the
+receiver-based unicast mode are unchanged. 40 runs, all completed; every handshake was
+resolved within the storm phase. Latency percentiles pool the successful handshakes of all
+10 seeds of a system (p95 over the pooled set, not a mean of per-seed p95 values).
+
+**Phase 4.6 vs. Phase 4.7a (TSCH, means over 10 runs; p_Holm over the 24 tests of this
+table, Mann-Whitney U on per-run values, Cliff's δ).**
+
+| System | Metric | Phase 4.6 (defect) | Phase 4.7a (fixed) | p_Holm | δ |
+|---|---|---:|---:|---:|---:|
+| (a) baseline | HSR | 21.1 % | 31.1 % | 0.056 | 0.62 |
+| | storm PDR | 20.0 % | 30.2 % | 0.035 | 0.74 |
+| | cool-down PDR | 19.8 % | 64.9 % | 0.008 | 0.90 |
+| (c) KEM-Auth + PQ-Frag | HSR | 27.4 % | 51.6 % | 0.005 | 0.94 |
+| | storm PDR | 33.5 % | 39.8 % | 0.24 | 0.42 |
+| | cool-down PDR | 29.5 % | 70.4 % | 0.004 | 0.98 |
+| (d) full adaptive | HSR | 20.5 % | 39.0 % | 0.014 | 0.85 |
+| | storm PDR | 26.1 % | 37.6 % | 0.056 | 0.66 |
+| | cool-down PDR | 23.4 % | 67.7 % | 0.004 | 0.98 |
+| (d) + admission | HSR | 19.5 % | 51.1 % | 0.005 | 0.94 |
+| | storm PDR | 31.5 % | 57.2 % | 0.032 | 0.76 |
+| | cool-down PDR | 26.8 % | 87.6 % | 0.004 | 1.00 |
+
+| System (Phase 4.7a) | HSR [95 % CI] | Latency median / p95 (pooled) | Parent switches per node per 100 s | TSCH leaves per run | Extra energy per node |
+|---|---|---|---|---:|---:|
+| (a) | 31.1 % [24.9, 38.0] | 280 / 767 s | 2.42 (4.6: 0.92) | 31.6 (25.8) | 59.2 mJ (11.3) |
+| (c) | 51.6 % [44.5, 58.6] | 304 / 778 s | 2.58 (1.15) | 28.4 (12.6) | 56.6 mJ (13.5) |
+| (d) | 39.0 % [32.3, 46.0] | 362 / 783 s | 2.42 (0.90) | 28.7 (17.2) | 55.9 mJ (8.0) |
+| (d) + adm. | 51.1 % [44.0, 58.1] | 112 / 716 s | 1.93 (0.61) | 35.6 (16.7) | 80.7 mJ (8.6) |
+
+- **The network now recovers.** Cool-down PDR rises from 20–30 % to 65–88 % for every
+  system (p_Holm ≤ 0.008, δ ≥ 0.90), and HSR rises for every system (significant for
+  (c), (d) and (d) + admission; (a) borderline, p_Holm = 0.056). No frame needed the
+  common-slotframe fallback in any of the 40 runs (`H47_orchestra_fallback.csv`), i.e. the
+  fix acts entirely through the guarded cell removal.
+- **The storm itself is still hard on TSCH.** Storm PDR stays at 30–57 %, and HSR at
+  31–52 %; HSR falls with depth (e.g. (c): 100 % at depth 1, 50 % at depth 3, 12 % at
+  depth 4). Parent switches and TSCH leaves are *higher* than in Phase 4.6, because nodes
+  that detach now rejoin and can switch or leave again, while in Phase 4.6 a detached
+  node mostly stayed out of the network.
+- **Energy is not comparable across the two firmware versions.** The background-corrected
+  extra radio energy per node rises from 8–13 mJ to 56–81 mJ: with the defect, stranded
+  queues suppressed most transmissions, so the low Phase 4.6 values reflect a blocked
+  network, not an efficient one.
+- **Admission control on TSCH (fixed firmware).** (d) + admission vs. (d): storm PDR
+  57.2 % vs. 37.6 % (p_Holm = 0.017, δ = 0.88); HSR 51.1 % vs. 39.0 % (p = 0.027,
+  p_Holm = 0.30, not significant after the Holm correction); cool-down PDR 87.6 % vs.
+  67.7 % (p_Holm = 0.33, n.s.). Against (a), HSR (p_Holm = 0.018) and storm PDR
+  (p_Holm = 0.004) are significant; against (c), only storm PDR (p_Holm = 0.026; HSR
+  51.1 % vs. 51.6 %, n.s.). Each run defers 132 starts or restarts (694 s per sensor on
+  average, 4.7 forced admissions) and the storm phase lasts 1900 s instead of 1014 s; the
+  extra energy per node is 44 % higher than for (d) (80.7 vs. 55.9 mJ, p_Holm = 0.33,
+  n.s.). Holm here is over the 18 TSCH tests of `summary_H47_tsch_tests.csv`.
+- **Conclusion.** The Phase 4.6 statement that admission control "does not help on TSCH"
+  was an artefact of the scheduler defect. With the fixed Orchestra rule, admission
+  control has the same qualitative effect as on CSMA: it significantly protects the
+  background traffic during the storm, at the cost of a longer re-keying phase, while its
+  HSR gain over (d) is not significant with 10 runs. The Phase 4.6 TSCH results in
+  Section 13 and in Fig. 10 are kept for traceability but superseded by this section.

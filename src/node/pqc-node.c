@@ -54,6 +54,12 @@
 #if PQCW_TSCH
 #include "net/mac/tsch/tsch.h"
 #include "net/mac/tsch/tsch-rpl.h"
+#if PQCW_DIAG
+#include "net/mac/tsch/tsch-queue.h"
+#include "net/mac/tsch/tsch-slot-operation.h"
+#include "net/mac/tsch/tsch-schedule.h"
+#include "orchestra.h"
+#endif
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -194,7 +200,23 @@ static struct etimer cpu_et, deadline_et, restart_et, rekey_et;
 PROCESS(pqcw_main_process, "pqcw main");
 PROCESS(pqcw_proto_process, "pqcw protocol");
 PROCESS(pqcw_bg_process, "pqcw background traffic");
+#if PQCW_DIAG
+/* Phase 4.7a diagnosis: PQ-Frag / handshake event trace (diagnosis builds only). */
+#define TXE(ev, a, b) printf("PQCW_TXE id=%u seq=%u ev=%s a=%d b=%d st=%u rnd=%u hs=%u\n", \
+                             node_id, seq, ev, (int)(a), (int)(b), (unsigned)S->tx.state, \
+                             (unsigned)S->tx.round, (unsigned)S->hs.state)
+#else
+#define TXE(ev, a, b) do { } while(0)
+#endif
+
+#if PQCW_DIAG && PQCW_TSCH
+/* Phase 4.7a TSCH storm diagnosis: periodic per-node link-layer state. */
+PROCESS(pqcw_tsd_process, "pqcw tsch diag");
+AUTOSTART_PROCESSES(&pqcw_main_process, &pqcw_proto_process, &pqcw_bg_process,
+                    &pqcw_tsd_process);
+#else
 AUTOSTART_PROCESSES(&pqcw_main_process, &pqcw_proto_process, &pqcw_bg_process);
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Keys                                                                 */
@@ -421,6 +443,7 @@ static void tx_start(void) {
     printf("PQCW_ERR id=%u tx_start len=%u\n", node_id, (unsigned)S->hs_out_len);
     return;
   }
+  TXE("start", next_msg_id, S->hs_out_len);
   next_msg_id = (uint8_t)((next_msg_id % 13u) + 1u); /* 1..13; 14/15 never used */
   process_post(&pqcw_proto_process, EV_TX_EVENT, S);
 }
@@ -556,6 +579,7 @@ static void udp_rx(struct simple_udp_connection *c, const uip_ipaddr_t *sender_a
       nack_rx++;
     }
     ev = pqf_tx_on_feedback(&S->tx, data, datalen);
+    TXE("fb", type, ev);
     /* PQCW_FIX47: a NACK that exhausts the round limit returns
        PQF_EV_FAILED; Phases 4-4.6 ignored it (the transfer then hung until the
        handshake deadline). It is now handled like an RTO failure. */
@@ -738,6 +762,7 @@ static void process_message(void) {
     S->hs_level = h.level;
   }
   r = pqcw_hs_input(&S->hs, msg_in, msg_in_len, S->hs_out, sizeof(S->hs_out), &S->hs_out_len);
+  TXE("hsin", msg_in_len, r);
   /* A message accepted by the handshake implicitly acknowledges the last
      message sent; ignored or invalid input (e.g. a forged reject) does not. */
   if(r != PQCW_HS_IGNORED && r >= 0 && (S->tx.state == PQF_TX_SENDING || S->tx.state == PQF_TX_WAIT_FB)) {
@@ -823,10 +848,12 @@ PROCESS_THREAD(pqcw_proto_process, ev, data)
 
     } else if(ev == PROCESS_EVENT_TIMER && data == &S->rto_et) {
       r = pqf_tx_on_timeout(&S->tx);
+      TXE("rto", r, 0);
       if(r == PQF_EV_RESEND) {
         tx_rounds_total++;
         tx_pump();
       } else if(r == PQF_EV_FAILED && is_initiator() && !S->hs_finished) {
+        TXE("txfail", retry_tx, S->restarts);
         if(retry_tx && S->restarts < restarts_max) {
           /* Experiment F: M1 or M3 undeliverable (e.g. responder slots
              busy): restart after a random back-off within RESTART_S. */
@@ -848,6 +875,7 @@ PROCESS_THREAD(pqcw_proto_process, ev, data)
       } else if(S->tx.state == PQF_TX_FAILED) {
         stop_transport();
         if(is_initiator() && !S->hs_finished) {
+          TXE("txfail_fb", retry_tx, S->restarts);
           if(retry_tx && S->restarts < restarts_max) {
             etimer_set(&restart_et, CLOCK_SECOND + random_rand() %
                        ((clock_time_t)RESTART_S * CLOCK_SECOND));
@@ -857,6 +885,7 @@ PROCESS_THREAD(pqcw_proto_process, ev, data)
         }
 #endif
       } else if(S->tx.state == PQF_TX_DONE) {
+        TXE("txdone", 0, 0);
         stop_transport();
         if(is_initiator() && pqcw_hs_established(&S->hs)) {
           finish_session("OK");
@@ -907,6 +936,21 @@ static void serial_command(const char *line) {
       extern uint32_t pqcw_orch_fallback_packets;
       printf("PQCW_ORC id=%u tag=%s fallback=%lu\n", node_id, line + 3,
              (unsigned long)pqcw_orch_fallback_packets);
+    }
+#endif
+#if PQCW_BURST_PROBE
+    {
+      struct pqcw_burst_probe {
+        uint32_t slots, overlap, overlap_sf[3];
+      };
+      extern struct pqcw_burst_probe pqcw_burst_tx, pqcw_burst_rx;
+      const struct pqcw_burst_probe *b[2] = { &pqcw_burst_tx, &pqcw_burst_rx };
+      for(int i = 0; i < 2; i++) {
+        printf("PQCW_BST id=%u tag=%s side=%s slots=%lu overlap=%lu eb=%lu uc=%lu common=%lu\n",
+               node_id, line + 3, i ? "rx" : "tx", (unsigned long)b[i]->slots,
+               (unsigned long)b[i]->overlap, (unsigned long)b[i]->overlap_sf[0],
+               (unsigned long)b[i]->overlap_sf[1], (unsigned long)b[i]->overlap_sf[2]);
+      }
     }
 #endif
     if(guard_on) {
@@ -1120,3 +1164,74 @@ PROCESS_THREAD(pqcw_bg_process, ev, data)
   }
   PROCESS_END();
 }
+
+#if PQCW_DIAG && PQCW_TSCH
+/* Every 10 s: TSCH association, time source and its queue, RPL preferred
+   parent and rank, free queue buffers, global TSCH queue, seconds since the
+   last time-source synchronisation and the TSCH tx/rx/sync counters. Node ids
+   are the last byte of the link-layer address (0 = none). */
+static unsigned lladdr_id(const linkaddr_t *a) {
+  return a != NULL ? a->u8[LINKADDR_SIZE - 1] : 0;
+}
+
+/* Tx link in the Orchestra unicast slotframe (handle 1) at the receiver-based
+   timeslot of node id n (ORCHESTRA_LINKADDR_HASH = last address byte). */
+static int uc_tx_link(unsigned n) {
+  struct tsch_slotframe *sf = tsch_schedule_get_slotframe_by_handle(1);
+  struct tsch_link *l = sf != NULL ? tsch_schedule_get_link_by_offsets(sf,
+                                       (uint16_t)(n % ORCHESTRA_UNICAST_PERIOD), 0) : NULL;
+  return l != NULL && (l->link_options & LINK_OPTION_TX) ? 1 : 0;
+}
+
+void pqcw_diag_nbr_updated(const linkaddr_t *a, uint8_t is_added) {
+  unsigned n = lladdr_id(a);
+  printf("PQCW_NBU id=%u nbr=%u added=%u slot=%u\n", node_id, n, is_added,
+         n % ORCHESTRA_UNICAST_PERIOD);
+  orchestra_callback_neighbor_updated(a, is_added);
+}
+
+PROCESS_THREAD(pqcw_tsd_process, ev, data)
+{
+  static struct etimer tsd_et;
+  struct tsch_neighbor *ts;
+  rpl_nbr_t *par;
+  PROCESS_BEGIN();
+  etimer_set(&tsd_et, 10 * CLOCK_SECOND);
+  while(1) {
+    PROCESS_WAIT_EVENT_UNTIL(etimer_expired(&tsd_et));
+    etimer_reset(&tsd_et);
+    ts = tsch_queue_get_time_source();
+    par = curr_instance.used ? curr_instance.dag.preferred_parent : NULL;
+    printf("PQCW_TSD id=%u assoc=%d ts=%u tsq=%d par=%u rank=%u qfree=%d gq=%d ebq=%d"
+           " sync_age=%lu tx=%lu rx=%lu sync=%lu leave=%lu psw=%lu\n",
+           node_id, tsch_is_associated, ts != NULL ? lladdr_id(tsch_queue_get_nbr_address(ts)) : 0,
+           ts != NULL ? tsch_queue_nbr_packet_count(ts) : -1,
+           par != NULL ? lladdr_id(rpl_neighbor_get_lladdr(par)) : 0,
+           curr_instance.used ? (unsigned)curr_instance.dag.rank : 0xffffu,
+           (int)queuebuf_numfree(), tsch_queue_global_packet_count(),
+           n_eb != NULL ? tsch_queue_nbr_packet_count(n_eb) : -1,
+           tsch_is_coordinator ? 0ul
+             : (unsigned long)((clock_time() - tsch_last_sync_time) / CLOCK_SECOND),
+           tx_count, rx_count, sync_count, (unsigned long)net_leave, (unsigned long)net_psw);
+    /* Per-neighbour TSCH queues that hold packets (Cooja link-layer addresses
+       are 00:0n repeated, n = node id). */
+    for(unsigned i = 1; i <= 32; i++) {
+      linkaddr_t a;
+      struct tsch_neighbor *nb;
+      int cnt;
+      for(unsigned j = 0; j < LINKADDR_SIZE; j += 2) {
+        a.u8[j] = (uint8_t)(i >> 8);
+        a.u8[j + 1] = (uint8_t)i;
+      }
+      nb = tsch_queue_get_nbr(&a);
+      if(nb != NULL && (cnt = tsch_queue_nbr_packet_count(nb)) > 0) {
+        printf("PQCW_TSQ id=%u nbr=%u n=%d txl=%u ded=%u bw=%u be=%u ts=%u slot=%u uc_tx=%d\n",
+               node_id, i, cnt, nb->tx_links_count, nb->dedicated_tx_links_count,
+               nb->backoff_window, nb->backoff_exponent, nb->is_time_source,
+               i % ORCHESTRA_UNICAST_PERIOD, uc_tx_link(i));
+      }
+    }
+  }
+  PROCESS_END();
+}
+#endif
