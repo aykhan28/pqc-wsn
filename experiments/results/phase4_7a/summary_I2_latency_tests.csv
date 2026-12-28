@@ -1,0 +1,17 @@
+system,burst,test,stat_b,stat_0,p,cliffs_delta,p_holm
+kem_auth_pqfrag,4,mwu_seed_median_successful,266849,301781,0.427355,-0.22,0.427355
+kem_auth_pqfrag,4,mwu_seed_rmst_session,379067,620181,0.00728456,-0.72,0.0364228
+kem_auth_pqfrag,4,logrank_session,319705,796021,7.6137e-16,,7.6137e-15
+kem_auth_pqfrag,4,logrank_sched,319705,796021,7.6137e-16,,7.6137e-15
+kem_auth_pqfrag,8,mwu_seed_median_successful,206882,301781,0.0451546,-0.54,0.180618
+kem_auth_pqfrag,8,mwu_seed_rmst_session,241575,620181,0.000182672,-1,0.00146137
+kem_auth_pqfrag,8,logrank_session,195800,796021,2.68143e-39,,4.29029e-38
+kem_auth_pqfrag,8,logrank_sched,195800,796021,2.68143e-39,,4.29029e-38
+full_adaptive_adm,4,mwu_seed_median_successful,178536,101374,0.0756616,0.48,0.180618
+full_adaptive_adm,4,mwu_seed_rmst_session,306570,552005,0.000246128,-0.98,0.0017229
+full_adaptive_adm,4,logrank_session,177730,831002,4.88958e-16,,5.37854e-15
+full_adaptive_adm,4,logrank_sched,454132,1.30687e+06,4.62532e-26,,6.01292e-25
+full_adaptive_adm,8,mwu_seed_median_successful,182857,101374,0.0539026,0.52,0.180618
+full_adaptive_adm,8,mwu_seed_rmst_session,290771,552005,0.00100798,-0.88,0.00604786
+full_adaptive_adm,8,logrank_session,189209,831002,1.51507e-17,,1.81808e-16
+full_adaptive_adm,8,logrank_sched,326794,1.30687e+06,1.61055e-33,,2.25477e-32

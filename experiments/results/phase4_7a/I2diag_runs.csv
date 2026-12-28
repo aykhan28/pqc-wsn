@@ -1,0 +1,7 @@
+run,burst,seed,storm_s,bsk_rx_cell_storm,nak_storm,nak_uc_storm,nak_on_skipped_cell,nak_uc_on_skipped_cell,lowpan_drop_storm
+storm_kem_auth_pqfrag_tsch_b0_s1,0,1,1015.25,0,7213,7166,0,0,366
+storm_kem_auth_pqfrag_tsch_b0_s2,0,2,1024.23,0,10090,10065,0,0,452
+storm_kem_auth_pqfrag_tsch_b0_s3,0,3,1027.89,0,7349,7323,0,0,314
+storm_kem_auth_pqfrag_tsch_b8_s1,8,1,738.78,692,5725,5714,174,174,660
+storm_kem_auth_pqfrag_tsch_b8_s2,8,2,599.183,1043,4226,4225,314,314,702
+storm_kem_auth_pqfrag_tsch_b8_s3,8,3,628.576,975,5553,5537,319,319,788

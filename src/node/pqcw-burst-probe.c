@@ -23,6 +23,8 @@
 #include "net/mac/tsch/tsch.h"
 #include "net/mac/tsch/tsch-packet.h"
 #include "net/mac/tsch/tsch-schedule.h"
+#include "sys/node-id.h"
+#include <stdio.h>
 
 #define PROBE_SF 3
 
@@ -44,23 +46,44 @@ probe_next_slot(struct pqcw_burst_probe *p)
   int any = 0;
   TSCH_ASN_INC(next, 1);
   p->slots++;
+#if PQCW_QPROBE
+  int uc_rx = 0;
+#endif
   for(uint16_t h = 0; h < PROBE_SF; h++) {
     struct tsch_slotframe *sf = tsch_schedule_get_slotframe_by_handle(h);
     if(sf == NULL) {
       continue;
     }
     uint16_t ts = TSCH_ASN_MOD(next, sf->size);
+    int hit = 0;
     for(struct tsch_link *l = list_head(sf->links_list); l != NULL; l = list_item_next(l)) {
       if(l->timeslot == ts) {
-        p->overlap_sf[h]++;
-        any = 1;
+        hit = 1;
+#if PQCW_QPROBE
+        if(h == 1 && (l->link_options & LINK_OPTION_RX)) {
+          uc_rx = 1;
+        }
+#else
         break;
+#endif
       }
+    }
+    if(hit) {
+      p->overlap_sf[h]++;
+      any = 1;
     }
   }
   if(any) {
     p->overlap++;
   }
+#if PQCW_QPROBE
+  /* I2 diagnosis: the burst slot replaces this node's own unicast Rx cell, in
+     which its neighbours may transmit to it (matched with PQCW_NAK offline). */
+  if(uc_rx) {
+    printf("PQCW_BSK id=%u side=%s asn=%lu\n", node_id, p == &pqcw_burst_rx ? "rx" : "tx",
+           (unsigned long)next.ls4b);
+  }
+#endif
 }
 
 void

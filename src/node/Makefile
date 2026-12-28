@@ -84,6 +84,14 @@ ifeq ($(PQCW_MAC),tsch)
     PROJECT_SOURCEFILES += pqcw-burst-probe.c
     LDFLAGS += -Wl,--wrap,tsch_packet_set_frame_pending -Wl,--wrap,tsch_packet_get_frame_pending
   endif
+  # Phase 4.7a I2 diagnosis: TSCH queue / transmission probe (pqcw-queue-probe.c).
+  PQCW_QPROBE ?= 0
+  CFLAGS += -DPQCW_QPROBE=$(PQCW_QPROBE)
+  ifneq ($(PQCW_QPROBE),0)
+    PROJECT_SOURCEFILES += pqcw-queue-probe.c
+    LDFLAGS += -Wl,--wrap,tsch_queue_add_packet -Wl,--wrap,tsch_queue_free_packet
+    LDFLAGS += -Wl,--wrap,tsch_queue_packet_sent -Wl,--wrap,tsch_queue_update_time_source
+  endif
 else ifeq ($(PQCW_MAC),csma)
   MAKE_MAC = MAKE_MAC_CSMA
   CFLAGS += -DPQCW_TSCH=0

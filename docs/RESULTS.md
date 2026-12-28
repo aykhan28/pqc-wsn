@@ -47,8 +47,9 @@ Phase 4.6 adds 560 Cooja simulations (A1152 320, G 160, H 80), all of which comp
 TSCH admission runs with a too-short storm phase were discarded and repeated
 (Section 13.1); they are not counted.
 
-Phase 4.7a adds 855 Cooja simulations (diagnosis 12, H47 40, worker benchmark 36, H47o
-40, F47 3, E47 80, Gdiag_all 40, I1 540, I1diag 4, I2 60), all of which completed. Two validation runs of an interim fix variant (replaced by the upstream PR #3355 logic before
+Phase 4.7a adds 861 Cooja simulations (diagnosis 12, H47 40, worker benchmark 36, H47o
+40, F47 3, E47 80, Gdiag_all 40, I1 540, I1diag 4, I2 60, I2diag 6), all of which
+completed. Two validation runs of an interim fix variant (replaced by the upstream PR #3355 logic before
 any result was used) were discarded and are not counted.
 
 All numbers are reproducible from the committed scripts and CSV files (Section 7).
@@ -175,6 +176,7 @@ whole network, as the sum over all nodes.
 | I1 (Phase 4.7a): TSCH burst mode on chains, 3 systems × 3 burst lengths × 3 hop counts × 2 channels × 10 seeds | 540 | 540 | 540 | 0 |
 | I1diag (Phase 4.7a): burst-mode chain diagnosis, 2 systems × 2 burst lengths | 4 | 4 | 4 | 0 |
 | I2 (Phase 4.7a): TSCH burst mode in the 20-node storm, 2 systems × 3 burst lengths × 10 seeds | 60 | 1,140 | 60 | 0 |
+| I2diag (Phase 4.7a): burst-mode storm diagnosis, (c), 2 burst lengths × 3 seeds | 6 | 114 | 6 | 0 |
 
 - "Failed" means the simulator run itself failed, not the handshake.
 - A run is OK when its test script terminates normally.
@@ -600,6 +602,9 @@ energy than (a) over all 12 cells. The #2 thresholds were defined for KEM-Auth (
 .venv/bin/python scripts/run_experiments.py run I1 --seeds 1-10 --workers 2    # also I2
 .venv/bin/python scripts/run_experiments.py run I1diag --seeds 1 --workers 2
 .venv/bin/python scripts/analyze_phase47a_burst.py i1 i2 fig     # Section 15, Fig. 11
+.venv/bin/python scripts/run_experiments.py build --fwset I2diag  # PQCW_QPROBE=1, BURST 0/8
+.venv/bin/python scripts/run_experiments.py run I2diag --seeds 1-3 --workers 2
+.venv/bin/python scripts/analyze_phase47a_i2ext.py lat diag      # Sections 15.4.1-15.4.2
 ```
 
 Phase 4.6 firmware keeps its own names (`*_p46.cooja`, `*_mesh46.cooja`), so the Phase 4
@@ -643,6 +648,8 @@ directory (the regression runs used a separate `build/fw_v45`).
 | `experiments/results/phase4_7a/p95_seed_ci_all.csv` | Pooled p95 latency with seed-bootstrap 95 % CI for all cells (Section 14.9) |
 | `experiments/results/phase4_7a/I1_*.csv`, `summary_I1.csv`, `summary_I1_tests.csv` | Burst mode on chains: handshakes, runs, per-cell statistics, 132 Holm tests (Section 15.2) |
 | `experiments/results/phase4_7a/I2_runs.csv`, `I2_nodes.csv`, `summary_I2.csv`, `summary_I2_tests.csv` | Burst mode in the 20-node storm (Section 15.4) |
+| `experiments/results/phase4_7a/I2_handshake_times.csv`, `summary_I2_latency*.csv` | I2 latency of successful handshakes and censored time to success (Section 15.4.1) |
+| `experiments/results/phase4_7a/I2diag_nodes.csv`, `I2diag_runs.csv`, `summary_I2diag.csv` | I2 burst-mode diagnosis counters (Section 15.4.2) |
 | `figures/fig11_tsch_burst_baseline` (`.png` at 300 dpi, `.pdf`) | Figure 11: burst-mode latency on chains, storm PDR and burst/Orchestra overlap |
 | `experiments/results/phase4_7a/orchestra_impact_runs.csv`, `orchestra_impact_summary.csv` | Impact scan of the Orchestra defect over all earlier TSCH runs (L10; `scripts/scan_orchestra_impact.py`) |
 
@@ -1933,20 +1940,138 @@ the per-run metrics).
 - **Not significant after Holm.** The recovery PDR of (d) + admission (91.1 → 99.8 /
   100.0 %, p_Holm 0.19 / 0.055) and the energy per node for all four comparisons
   (p_Holm 0.13–0.77).
-- **Latency.** The pooled latency of the successful handshakes is not reduced in the same
-  way and was not tested: median (c) 304 → 281 / 196 s, (d) + admission 112 → 163 /
-  181 s; p95 778 → 737 / 612 s and 716 → 707 / 709 s, with overlapping seed-bootstrap CIs.
-  With burst mode 36–48 percentage points more handshakes complete, so the latency
-  populations differ.
+- **Latency.** Burst mode shortens the time to success of all handshakes, but not
+  significantly the latency of the successful ones, whose population differs (Section
+  15.4.1).
 - **Collisions.** During the storm phase 41–45 % of the receive-side continuation
   timeslots fall on a scheduled cell of the receiving node: 39–43 % of all such
   timeslots on a unicast cell, 3.1–3.3 % on a common cell and 0.4 % on an EB cell (one
   timeslot can coincide with cells of several slotframes). On the transmit side 45–49 %
   of the continuation timeslots overlap a scheduled cell of the sender.
-- **Mechanism.** The I2 runs had no 6LoWPAN / queue-buffer instrumentation. The
-  improvement coincides with a shorter storm phase and with the near-disappearance of
-  TSCH leaves and parent switches, but why burst mode helps in the mesh while it hurts
-  on the lossless multi-hop chain was not diagnosed.
+- **Mechanism.** The I2 runs had no queue instrumentation; the diagnosis runs of
+  Section 15.4.2 measure it.
+
+### 15.4.1 Handshake latency in the storm (I2)
+
+`I2_handshake_times.csv`, `summary_I2_latency.csv`, `summary_I2_latency_tests.csv`
+(`scripts/analyze_phase47a_i2ext.py lat`). Latency in seconds [seed-bootstrap 95 % CI].
+BURST 4 and BURST 8 are tested against BURST 0 per system; Holm over all 16 tests of this
+subsection.
+
+**Successful handshakes only** (pooled over 10 seeds; test: Mann-Whitney U on the
+per-seed medians):
+
+| System | BURST | Successes | Median | p95 | p_Holm (median) |
+|---|---:|---:|---|---|---:|
+| (c) | 0 | 98 / 190 | 304 [231, 376] | 778 [747, 821] | — |
+| (c) | 4 | 167 / 190 | 281 [211, 325] | 737 [522, 850] | 0.43 |
+| (c) | 8 | 190 / 190 | 196 [171, 227] | 612 [466, 731] | 0.18 |
+| (d) + adm. | 0 | 97 / 190 | 112 [75, 155] | 716 [613, 831] | — |
+| (d) + adm. | 4 | 175 / 190 | 163 [124, 202] | 707 [635, 867] | 0.18 |
+| (d) + adm. | 8 | 178 / 190 | 181 [138, 237] | 709 [537, 797] | 0.18 |
+
+No difference is significant. This view is biased: with BURST 0 mostly the easy
+handshakes succeed. The mean depth of the successful handshakes is 1.9 with BURST 0 and
+2.8–3.0 with burst mode (all handshakes: 2.95), and sensors at depth ≥ 3 complete
+19–23 % of their handshakes with BURST 0 but 83–100 % with burst mode. The rise of the
+(d) + admission median is therefore not a slowdown of comparable handshakes.
+
+**All handshakes: time to success** (failures censored at the 900 s handshake deadline;
+Kaplan-Meier median [seed-bootstrap 95 % CI], log-rank test). Origin "session": the
+handshake start (`PQCW_START`), as for the latency above. Origin "scheduled": the
+sensor's scheduled start, i.e. including admission deferrals (identical to the session
+origin for (c), which defers nothing).
+
+| System | BURST | KM median, session origin | KM median, scheduled origin | Mean deferral | p_Holm log-rank (session / scheduled) | Restricted mean to 900 s, per seed | p_Holm (seed level) |
+|---|---:|---|---|---:|---|---:|---:|
+| (c) | 0 | 796 [729, not reached] | = session | 0 | — | 620 | — |
+| (c) | 4 | 320 [259, 407] | = session | 0 | 7.6e-15 | 379 | 0.036 |
+| (c) | 8 | 196 [169, 225] | = session | 0 | 4.3e-38 | 242 | 0.0015 |
+| (d) + adm. | 0 | 831 [584, not reached] | 1307 [1040, 1561] | 387 | — | 552 | — |
+| (d) + adm. | 4 | 178 [132, 271] | 454 [351, 551] | 175 | 5.4e-15 / 6.0e-25 | 307 | 0.0017 |
+| (d) + adm. | 8 | 189 [150, 285] | 327 [261, 391] | 89 | 1.8e-16 / 2.3e-32 | 291 | 0.0060 |
+
+- Burst mode shortens the time to success for both systems and both burst lengths: the
+  KM median falls from about 800 s to 180–320 s (session origin). With the scheduled
+  origin, (d) + admission also gains because it defers less (mean deferral 387 → 175 /
+  89 s): 1307 → 454 / 327 s.
+- The log-rank test treats the 19 handshakes of a run as independent, so its p-values
+  are optimistic. The seed-level check (restricted mean time to success up to 900 s,
+  one value per seed, Mann-Whitney U) is significant for all four comparisons
+  (p_Holm 0.0015–0.036).
+
+### 15.4.2 Why burst mode helps in the storm: diagnosis (I2diag)
+
+**Method.** (c), BURST 0 and BURST 8, seeds 1–3: 6 runs with the diagnosis firmware
+(`PQCW_DIAG=1`, `PQCW_QPROBE=1`, `*_diag_mesh47qb{0,8}.cooja`). `src/node/pqcw-queue-probe.c`
+wraps four TSCH queue functions at link time (`third_party/` unchanged): enqueue
+attempts and `MAC_TX_QUEUE_FULL` failures per frame class, peak and 1-s sampled mean of
+the global TSCH queue and of the free queue buffers, enqueue-to-done delay per class
+(EB, keepalive, other unicast), every unicast transmission attempt and its result,
+and time-source changes and losses. The burst probe additionally logs every burst
+timeslot that replaces the node's own unicast Rx cell; these are matched offline with
+the neighbours' NOACK attempts to the same node in the same ASN. Values below are storm
+phase only, means per node over the 3 seeds (`I2diag_nodes.csv`, `I2diag_runs.csv`,
+`summary_I2diag.csv`; `scripts/analyze_phase47a_i2ext.py diag`). With 3 seeds this is a
+description of the counters, not a statistical result.
+
+**Caveat.** The diagnosis firmware is not trajectory-identical to the I2 firmware (it
+adds the periodic `PQCW_TSD` sampler and INFO logs). With BURST 8 all three runs complete
+19 of 19 handshakes, as in I2; with BURST 0 they complete 10, 15 and 12 (I2: 11, 7, 11).
+
+| Per node, storm phase | Root, B0 → B8 | Depth-1 relays, B0 → B8 | Deeper sensors, B0 → B8 |
+|---|---|---|---|
+| Mean TSCH queue (frames) | 1.80 → 1.62 | 1.12 → 0.78 | 0.67 → 0.47 |
+| Peak TSCH queue (frames) | 8.0 → 8.0 | 7.8 → 7.6 | 7.9 → 7.4 |
+| Minimum free queue buffers | 0 → 0 | 0.17 → 0.25 | 0.09 → 0.36 |
+| MAC enqueue failures (`QUEUE_FULL`), unicast | 42.7 → 15.3 | 25.4 → 10.9 | 24.1 → 5.0 |
+| 6LoWPAN drops ("not enough free bufs") | 0 → 0 | 42.6 → 83.3 | 13.8 → 25.6 |
+| Unicast enqueue-to-done delay, mean / max (s) | 1.78 / 14.7 → 0.69 / 11.3 | 1.11 / 16.7 → 0.87 / 7.2 | 1.14 / 13.8 → 0.43 / 4.7 |
+| Unicast transmissions per unicast slotframe (17 timeslots) | 0.27 → 0.52 | 0.25 → 0.27 | 0.15 → 0.18 |
+| Burst continuation timeslots, tx / rx | 0 → 1578 / 877 | 0 → 568 / 562 | 0 → 360 / 254 |
+| Unicast NOACK ratio (attempts without ACK) | 43.6 % → 28.5 % | 40.6 % → 41.5 % | 40.2 % → 28.0 % |
+| Time-source changes / losses | — (coordinator) | 6.3 / 2.7 → 1.0 / 0.4 | 17.7 / 8.9 → 3.0 / 0.2 |
+| Maximum time since last synchronisation (s) | — | 60.5 → 26.6 | 227.5 → 12.5 |
+| EB enqueue-to-done delay, mean (s) | 2.01 → 2.13 | 2.05 → 1.99 | 2.04 → 2.04 |
+| Keepalives completed | — | 1.3 → 0.5 | 2.7 → 0.6 |
+
+Totals over the 3 runs: time-source changes 873 → 145 and losses 434 → 16; MAC enqueue
+failures 1516 → 402; 6LoWPAN buffer drops 1132 → 2150; unicast NOACK attempts
+24,652 → 15,504 of 63,182 → 48,954 attempts.
+
+**Hypotheses.**
+- *Burst mode drains the queues of the root and the depth-1 relays* — **partly holds.**
+  The root sends 1.9× as many unicast frames per slotframe, the mean MAC queue and the
+  MAC queue-full drops fall (root −64 %, relays −57 %), and the unicast queueing delay
+  falls (root 1.78 → 0.69 s). The queues still reach their peak (the root has no free
+  queue buffer at some point in every run), and the 6LoWPAN buffer drops at the relays
+  roughly double, so burst mode does not remove the buffer shortage; it shortens the
+  time frames spend in the MAC queue.
+- *Burst mode avoids time-source loss* — **holds.** Time-source losses fall from 434 to
+  16 and the maximum time since the last synchronisation of deeper sensors from 228 s
+  to 12 s, in line with the fewer TSCH leaves in I2 (Section 15.4).
+- *This happens through faster keepalives or EBs* — **not supported.** The EB delay is
+  unchanged (about 2 s, half the 3.97 s EB slotframe), and keepalives are too rare
+  during the storm (0.5–2.7 per node) to show an effect; their delay does not fall.
+  The counters do not show which mechanism prevents the losses; it was not measured
+  beyond the correlation with the shorter MAC queueing delay and the lower NOACK ratio.
+- *Burst slots harm neighbours' unicast traffic* — **measurable but small.** In the
+  BURST 8 runs 174, 314 and 319 unicast NOACK attempts (3.0–7.4 % of all unicast NOACKs)
+  occur in exactly the timeslot in which the destination's own unicast Rx cell was
+  replaced by a burst slot. These NOACKs do not occur without burst mode by
+  construction. Overall the unicast NOACK ratio is lower with burst mode at the root
+  and the deeper sensors and unchanged at the depth-1 relays (41 % vs. 42 %).
+
+**BURST 8 as the Phase 4.7b baseline.** In the 20-node storm BURST 8 raises HSR from
+about 51 % to 94–100 %, shortens the time to success from about 800 s to about 190 s
+(KM median) and keeps time-source losses close to zero, at no significant energy cost;
+a temporary-cell scheme therefore has to be compared with BURST 8, not with BURST 0. Its
+harm to neighbouring unicast cells is measurable: about 5 % of the unicast NOACKs in the
+diagnosis runs fall on a receiver whose Rx cell was taken by a burst slot, and 39–43 %
+of the burst timeslots coincide with scheduled unicast cells. This harm does not show in
+the network-level results, where the NOACK ratio and the MAC queueing delay are lower
+with burst mode, but a temporary-cell scheme that reserves dedicated cells avoids it by
+design.
 
 ### 15.5 How much of the expected temporary-cell gain does burst mode already give?
 
@@ -1960,10 +2085,13 @@ the per-run metrics).
   relay receives faster than it can forward (216 vs. 78 continuation timeslots) and
   overflows its queue buffers. On RX 0.85 no significant change remains, except a slower
   (d) at 5 hops with BURST 4.
-- **20-node storm: a large network-level gain, but not a latency gain.** BURST 8 raises
-  HSR from about 51 % to 94–100 % and the storm PDR by 36–49 percentage points and almost
-  removes TSCH leaves, but the handshake latency of the successful handshakes is not
-  reduced, and 41–45 % of the burst timeslots replace a scheduled Orchestra cell.
+- **20-node storm: a large network-level gain.** BURST 8 raises HSR from about 51 % to
+  94–100 % and the storm PDR by 36–49 percentage points, almost removes TSCH leaves and
+  time-source losses, and shortens the time to success (KM median about 800 s →
+  190 s). The latency of the successful handshakes alone is not significantly reduced
+  (a biased comparison, Section 15.4.1), and 41–45 % of the burst timeslots replace a
+  scheduled Orchestra cell, which causes about 5 % of the unicast NOACKs (Section
+  15.4.2).
 - **Implications for Phase 4.7b.** (1) BURST 8 (not BURST 0) is the baseline a
   temporary-cell scheme has to beat in the mesh storm. (2) A temporary-cell scheme has to
   reserve cells hop by hop along the whole path, with the relay's forwarding capacity
@@ -1978,7 +2106,8 @@ the per-run metrics).
 | I1: chain, 3 systems × BURST 0 / 4 / 8 × 1 / 3 / 5 hops × RX 1.00 / 0.85 × 10 seeds | 540 | 540 | 540 |
 | I1diag: chain diagnosis, (a) and (c), 3 hops, RX 1.00, BURST 0 / 4, seed 1 | 4 | 4 | 4 |
 | I2: 20-node TSCH storm, 2 systems × BURST 0 / 4 / 8 × 10 seeds | 60 | 1,140 | 60 |
+| I2diag: 20-node TSCH storm diagnosis, (c), BURST 0 / 8, seeds 1–3, queue / transmission probe | 6 | 114 | 6 |
 
 I1 took 33 min of wall time with 2 workers. I2 was stopped once after 6 runs and
 resumed (the runner skips completed runs; the two interrupted runs were deleted and
-re-run from the start); the resumed part took 3.5 h.
+re-run from the start); the resumed part took 3.5 h. I2diag took 20 min with 2 workers.

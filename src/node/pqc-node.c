@@ -953,6 +953,12 @@ static void serial_command(const char *line) {
       }
     }
 #endif
+#if PQCW_TSCH && defined(PQCW_QPROBE) && PQCW_QPROBE
+    {
+      extern void pqcw_qprobe_print(const char *tag);
+      pqcw_qprobe_print(line + 3);
+    }
+#endif
     if(guard_on) {
       guard_print(line + 3);
     }
