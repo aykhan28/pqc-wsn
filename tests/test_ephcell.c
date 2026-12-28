@@ -11,7 +11,10 @@
  *   event the cells equal the cells implied by the live records, no
  *   ephemeral-bound frame is ever queued to a neighbour without an ephemeral
  *   Tx cell (stranded frame), and records are conserved
- *   (installs = freed + live); after a leave no record and no cell remain.
+ *   (installs = freed + live); after a leave no record and no cell remain;
+ * - Section 2.6.7: release on the last block, early idle release after
+ *   K x the measured inter-datagram interval, the end hook, and the rotating
+ *   Tx offsets (candidates, per-slotframe subset, exclusions kept).
  */
 #include <stdio.h>
 #include <string.h>
@@ -96,8 +99,8 @@ static void test_lifecycle(void) {
   CHECK_EQ(eph_popcount(r->mask), EPH_N, "4 cells");
   CHECK(eph_tx_seen(&t, now + 5, k, 8, 3) == r, "same record for the same transfer");
   /* datagram 1: 2 frames */
-  eph_frame_queued(r, 1);
-  eph_frame_queued(r, 1);
+  eph_frame_queued(r, now, 1, 0);
+  eph_frame_queued(r, now, 1, 0);
   CHECK_EQ(r->fpd, 2, "frames per datagram");
   CHECK(!eph_bind(&t, now, k, 3), "not bound before confirmation");
   eph_frame_done(&t, now + 100, k, 3, 1, 0);
@@ -181,9 +184,9 @@ static void test_lifecycle(void) {
   /* RX: linger after success, idle, max */
   eph_init(&t);
   k = K(9, 0x0101, 1);
-  r = eph_rx_seen(&t, now, k, 8);
+  r = eph_rx_seen(&t, now, k, 8, 0);
   CHECK(r != NULL && r->role == EPH_ROLE_RX, "rx record");
-  CHECK(eph_rx_seen(&t, now + 1, k, 8) == r, "same rx record");
+  CHECK(eph_rx_seen(&t, now + 1, k, 8, 1) == r, "same rx record");
   {
     uint16_t cn[EPH_L];
     eph_mask_t rx;
@@ -196,7 +199,7 @@ static void test_lifecycle(void) {
   CHECK_EQ(r->state, EPH_ST_LINGER, "still lingering");
   eph_tick(&t, now + 10 + EPH_LINGER_MS, queued_cb, flush_cb);
   CHECK_EQ(r->state, EPH_ST_FREE, "linger ends");
-  r = eph_rx_seen(&t, now, K(9, 0x0101, 2), 8);
+  r = eph_rx_seen(&t, now, K(9, 0x0101, 2), 8, 0);
   eph_tick(&t, now + EPH_IDLE_MS, queued_cb, flush_cb);
   CHECK_EQ(r->state, EPH_ST_FREE, "rx idle");
   CHECK_EQ(t.st.released[EPH_REL_IDLE], 1, "idle counted");
@@ -211,9 +214,9 @@ static void test_lifecycle(void) {
   /* full table */
   eph_init(&t);
   for(uint16_t i = 0; i < EPH_N_RES; i++) {
-    CHECK(eph_rx_seen(&t, now, K(10 + i, 1, 1), 8) != NULL, "fill");
+    CHECK(eph_rx_seen(&t, now, K(10 + i, 1, 1), 8, 0) != NULL, "fill");
   }
-  CHECK(eph_rx_seen(&t, now, K(99, 1, 1), 8) == NULL, "table full");
+  CHECK(eph_rx_seen(&t, now, K(99, 1, 1), 8, 0) == NULL, "table full");
   CHECK_EQ(t.st.res_full, 1, "res_full counted");
   eph_leave(&t, now);
   CHECK(conserved(&t), "conserved");
@@ -224,6 +227,11 @@ static void test_lifecycle(void) {
 /* ------------------------------------------------------------------ */
 #define SELF 6u
 static eph_table_t ft;
+static unsigned long hook_n;
+static void hook_count(const eph_rec_t *r, uint32_t now) {
+  (void)now;
+  hook_n += r->state == EPH_ST_ACTIVE; /* called before the state changes */
+}
 static unsigned fq[300];      /* ephemeral-bound frames queued per next hop */
 static unsigned fq_flush;
 static unsigned fz_queued(uint16_t next) { return fq[next]; }
@@ -281,6 +289,9 @@ static void test_fuzz(void) {
   unsigned seed = 0xC0FFEEu, violations = 0, bound = 0, steps = 200000;
   uint32_t now = 0;
   uint16_t dg = 0;
+  int last = 0;
+  eph_set_end_hook(hook_count);
+  hook_n = 0;
   for(unsigned i = 0; i < 3; i++) {
     tk[i] = K((uint16_t)(1 + i), (uint16_t)(0x100 + i), 1);
     tn[i] = nexts[i];
@@ -308,12 +319,13 @@ static void test_fuzz(void) {
           eph_mask_t rx;
           (void)eph_cells_wanted(&ft, SELF, cn, &rx);
           eph_set_mask(&ft, r, own ? own
-                                   : eph_tx_set(SELF, next,
-                                                ex | rx | eph_tx_mask_others(&ft, next)));
+                                   : eph_tx_cand(SELF, next,
+                                                 ex | rx | eph_tx_mask_others(&ft, next)));
         }
         dg++;
+        last = (xs32(&seed) % 6) == 0;
         for(unsigned f = 0; f < 2u + (ti & 1u); f++) {
-          eph_frame_queued(r, dg);
+          eph_frame_queued(r, now, dg, last);
           if(eph_bind(&ft, now, k, next)) {
             fq[next]++;
             bound++;
@@ -331,7 +343,7 @@ static void test_fuzz(void) {
       eph_frame_done(&ft, now, k, next, ok, in_eph);
     } else if(ev < 72) {
       what = "rx";
-      (void)eph_rx_seen(&ft, now, rk[xs32(&seed) & 1u], 8);
+      (void)eph_rx_seen(&ft, now, rk[xs32(&seed) & 1u], 8, (uint8_t)(xs32(&seed) % 8));
     } else if(ev < 74) {
       /* transfer ends; its next message starts later */
       what = "end";
@@ -383,6 +395,17 @@ static void test_fuzz(void) {
   }
   CHECK_EQ(eph_live(&ft), 0, "no record left after expiry");
   CHECK(conserved(&ft), "conserved at end");
+  {
+    unsigned long rel = 0;
+    for(unsigned c = 0; c < EPH_REL_CAUSES; c++) {
+      rel += ft.st.released[c];
+    }
+    CHECK(hook_n == rel, "end hook once per release (%lu / %lu)", hook_n, rel);
+    CHECK(ft.st.released[EPH_REL_LAST] > 100 && ft.st.released[EPH_REL_PIDLE] > 100,
+          "last %lu / pidle %lu releases", (unsigned long)ft.st.released[EPH_REL_LAST],
+          (unsigned long)ft.st.released[EPH_REL_PIDLE]);
+  }
+  eph_set_end_hook(NULL);
   printf("  fuzz: %u steps, %lu tx / %lu rx records, %u bound frames, %lu flushes, "
          "%lu cells_short, %lu res_full\n", steps, (unsigned long)ft.st.installs_tx,
          (unsigned long)ft.st.installs_rx, bound, (unsigned long)ft.st.drain_flush,
@@ -449,10 +472,148 @@ static void test_meta(void) {
   CHECK_EQ(mn, 7, "no event without hook");
 }
 
+/* ------------------------------------------------------------------ */
+/* Section 2.6.7: early release and rotating Tx offsets                 */
+/* ------------------------------------------------------------------ */
+static unsigned end_n;
+static uint8_t end_cause;
+static uint16_t end_dgc, end_ndg;
+static void end_cb(const eph_rec_t *r, uint32_t now) {
+  (void)now;
+  end_n++;
+  end_cause = r->cause;
+  end_dgc = r->dg_conf;
+  end_ndg = r->n_dg;
+}
+
+static void test_early(void) {
+  eph_table_t t;
+  eph_rec_t *r;
+  uint32_t now = 5000;
+  eph_key_t k = K(9, 0x0202, 1);
+  eph_init(&t);
+  memset(q_val, 0, sizeof(q_val));
+  eph_set_end_hook(end_cb);
+  end_n = 0;
+
+  /* RX: blocks every 400 ms; the last block ends the record (linger) */
+  r = eph_rx_seen(&t, now, k, 6, 0);
+  CHECK_EQ(eph_idle_ms(r), EPH_IDLE_MS, "unknown interval: 20 s bound");
+  for(uint8_t b = 1; b < 5; b++) {
+    CHECK(eph_rx_seen(&t, now + 400u * b, k, 6, b) == r, "same rx record");
+  }
+  CHECK_EQ(r->gap_ms, 400, "interval estimate");
+  CHECK_EQ(eph_idle_ms(r), 3u * 400u < EPH_PIDLE_RX_MIN_MS ? EPH_PIDLE_RX_MIN_MS : 1200u,
+           "rx idle threshold");
+  (void)eph_rx_seen(&t, now + 2000, k, 6, 5);
+  CHECK(r->state == EPH_ST_LINGER && end_n == 1 && end_cause == EPH_REL_LAST,
+        "last block ends the rx record");
+  CHECK_EQ(t.st.released[EPH_REL_LAST], 1, "last counted");
+  eph_tick(&t, now + 2000 + EPH_LINGER_MS, queued_cb, flush_cb);
+  CHECK_EQ(eph_live(&t), 0, "linger over");
+  /* a last block without a record creates none */
+  CHECK(eph_rx_seen(&t, now + 9000, K(9, 0x0202, 2), 6, 5) == NULL, "no record for a last block");
+  CHECK_EQ(eph_live(&t), 0, "nothing created");
+
+  /* RX idle after 3 x 1 s */
+  k = K(9, 0x0202, 3);
+  r = eph_rx_seen(&t, now, k, 8, 0);
+  (void)eph_rx_seen(&t, now + 1000, k, 8, 1);
+  (void)eph_rx_seen(&t, now + 2000, k, 8, 2);
+  CHECK_EQ(eph_idle_ms(r), 3000, "3 x 1000 ms");
+  eph_tick(&t, now + 2000 + 2999, queued_cb, flush_cb);
+  CHECK_EQ(r->state, EPH_ST_ACTIVE, "not idle yet");
+  eph_tick(&t, now + 2000 + 3000, queued_cb, flush_cb);
+  CHECK(r->state == EPH_ST_FREE && end_cause == EPH_REL_PIDLE, "early idle release");
+  /* long interval: capped by the 20 s bound */
+  k = K(9, 0x0202, 4);
+  r = eph_rx_seen(&t, now, k, 8, 0);
+  (void)eph_rx_seen(&t, now + 15000, k, 8, 1);
+  CHECK_EQ(eph_idle_ms(r), EPH_IDLE_MS, "capped at 20 s");
+  eph_leave(&t, now);
+
+  /* TX: last block ends the record at the next tick, after its frames */
+  eph_init(&t);
+  end_n = 0;
+  k = K(5, 0x0303, 1);
+  r = eph_tx_seen(&t, now, k, 6, 3);
+  eph_set_mask(&t, r, eph_tx_cand(5, 3, 0));
+  for(uint16_t d = 0; d < 6; d++) {
+    for(int f = 0; f < 3; f++) {
+      eph_frame_queued(r, now + 300u * d, d, d == 5);
+    }
+    for(int f = 0; f < 3 && d < 3; f++) {
+      eph_frame_done(&t, now + 300u * d + 10u, k, 3, 1, 0);
+    }
+  }
+  CHECK(r->confirmed && r->dg_conf == 2, "confirmed in datagram 2 (2F-1 = 5 frames)");
+  CHECK_EQ(r->state, EPH_ST_ACTIVE, "active until the tick");
+  CHECK_EQ(eph_idle_ms(r), EPH_PIDLE_TX_MIN_MS, "tx: 2 x 300 ms, floor 1 s");
+  q_val[3] = 1;
+  eph_tick(&t, now + 1600, queued_cb, flush_cb);
+  CHECK(r->state == EPH_ST_DRAINING && end_cause == EPH_REL_LAST, "last block drains");
+  CHECK(end_dgc == 2 && end_ndg == 6, "hook sees diagnostics");
+  {
+    eph_rec_t *r2 = eph_tx_seen(&t, now + 1700, k, 6, 3);
+    CHECK(r2 != NULL && r2 != r && !r2->confirmed, "retransmission round: new record");
+    eph_set_mask(&t, r2, eph_tx_mask_to(&t, 3));
+    eph_frame_queued(r2, now + 1700, 0x101, 0);
+    eph_tick(&t, now + 1700 + EPH_PIDLE_TX_MIN_MS - 1, queued_cb, flush_cb);
+    CHECK_EQ(r2->state, EPH_ST_ACTIVE, "one datagram: 20 s bound");
+  }
+  q_val[3] = 0;
+  eph_leave(&t, now);
+  CHECK(conserved(&t), "conserved");
+  eph_set_end_hook(NULL);
+}
+
+static void test_rotation(void) {
+  unsigned bad = 0, varied = 0, pairs = 0, repeat = 0, slots = 0;
+  for(uint16_t s = 2; s < 40; s++) {
+    for(uint16_t x = 1; x < 40; x++) {
+      eph_mask_t ex, cand, prev = 0;
+      if(x == s) {
+        continue;
+      }
+      ex = ((eph_mask_t)1u << eph_h(x)) | ((eph_mask_t)1u << ((s * 7u) % EPH_L));
+      cand = eph_tx_cand(s, x, ex);
+      bad |= (cand & ~eph_rx_set(x)) != 0;
+      bad |= (cand & (ex | ((eph_mask_t)1u << eph_h(s)))) != 0;
+      bad |= (eph_tx_set(s, x, ex) & ~cand) != 0;
+      for(uint32_t sfn = 1000; sfn < 1064; sfn++) {
+        eph_mask_t a = eph_tx_active(s, x, cand, sfn);
+        unsigned want = eph_popcount(cand) < EPH_N ? eph_popcount(cand) : EPH_N;
+        bad |= (a & ~cand) != 0 || eph_popcount(a) != want;
+        bad |= a != eph_tx_active(s, x, cand, sfn); /* deterministic */
+        varied += sfn > 1000 && a != prev;
+        if(sfn > 1000 && eph_popcount(cand) > EPH_N) {
+          /* how often a given used offset is used again in the next slotframe */
+          for(unsigned b = 0; b < EPH_L; b++) {
+            if((prev >> b) & 1u) {
+              slots++;
+              repeat += (a >> b) & 1u;
+            }
+          }
+        }
+        prev = a;
+      }
+      pairs++;
+    }
+  }
+  CHECK_EQ(bad, 0, "rotation subset of candidates, exclusions kept, deterministic");
+  CHECK(varied > pairs * 20u, "subset changes across slotframes (%u)", varied);
+  CHECK(slots > 0 && repeat * 100u < slots * 70u, "offset reused next slotframe %u of %u", repeat,
+        slots);
+  printf("  rotation: %u pairs, used offset reused in the next slotframe %.1f %%\n", pairs,
+         slots ? 100.0 * repeat / slots : 0.0);
+}
+
 int main(void) {
   test_offsets();
   test_pace();
   test_lifecycle();
+  test_early();
+  test_rotation();
   test_fuzz();
   test_meta();
   return TEST_SUMMARY("test_ephcell");

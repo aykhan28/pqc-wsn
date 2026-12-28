@@ -27,7 +27,13 @@
 #define EPH_B_MIN 4u       /* min. block_cnt of an eligible message */
 #define EPH_N_RES 4u       /* transfer records per node */
 #define EPH_GUARD_MS (2u * EPH_L * 10u) /* 2 ephemeral slotframes */
-#define EPH_IDLE_MS 20000u
+#define EPH_IDLE_MS 20000u      /* idle upper bound of every record */
+/* Early release (Section 2.6.7): idle after K x the measured inter-datagram
+   interval (EWMA, 1/4), not below MIN; the sender ends first (K 2 < 3). */
+#define EPH_PIDLE_RX_K 3u
+#define EPH_PIDLE_TX_K 2u
+#define EPH_PIDLE_RX_MIN_MS 1500u
+#define EPH_PIDLE_TX_MIN_MS 1000u
 #define EPH_DRAIN_MS 5000u
 #define EPH_LINGER_MS 2000u
 #define EPH_MAX_MS 900000u
@@ -49,8 +55,15 @@ eph_mask_t eph_rx_set(uint16_t x);
 /* Sender S's Tx cells towards X: R_X ordered by a permutation seeded with
    (S, X), the first EPH_N offsets not in `excl` (S's Orchestra unicast
    offsets, S's installed ephemeral Rx set and the Tx cells of S's other next
-   hops). h(S) is always excluded. Returns the mask. */
+   hops). h(S) is always excluded. Returns the mask. (Stage 1 selection.) */
 eph_mask_t eph_tx_set(uint16_t s, uint16_t x, eph_mask_t excl);
+/* Rotating selection (Section 2.6.7): every offset of R_X not in `excl`
+   (h(S) always excluded) is a candidate and gets a Tx link ... */
+eph_mask_t eph_tx_cand(uint16_t s, uint16_t x, eph_mask_t excl);
+/* ... and in ephemeral slotframe `sfn` (= ASN / EPH_L) only the first
+   min(EPH_N, |cand|) candidates of a permutation seeded with (S, X, sfn) are
+   used. The receiver listens on all of R_X, so it needs no rotation state. */
+eph_mask_t eph_tx_active(uint16_t s, uint16_t x, eph_mask_t cand, uint32_t sfn);
 
 /* ------------------------------------------------------------------ */
 /* Source pacing                                                        */
@@ -68,7 +81,10 @@ enum { EPH_ROLE_TX = 1u, EPH_ROLE_RX = 2u };
 enum { EPH_ST_FREE = 0, EPH_ST_ACTIVE, EPH_ST_DRAINING, EPH_ST_LINGER };
 enum {
   EPH_REL_SUCCESS = 0, EPH_REL_IDLE, EPH_REL_MAX, EPH_REL_PATH, EPH_REL_LEAVE,
-  EPH_REL_NEWER, EPH_REL_FAILED, EPH_REL_CAUSES
+  EPH_REL_NEWER, EPH_REL_FAILED,
+  EPH_REL_LAST,  /* last block of the message queued (TX) / received (RX) */
+  EPH_REL_PIDLE, /* idle for K x the measured inter-datagram interval */
+  EPH_REL_CAUSES
 };
 
 typedef struct {
@@ -93,6 +109,14 @@ typedef struct {
   uint16_t cur_dg;         /* id of the current datagram */
   uint8_t confirmed;
   uint32_t t_conf;
+  /* early release */
+  uint32_t t_dg;           /* start of the last datagram (TX queued / RX received) */
+  uint32_t gap_ms;         /* EWMA of the inter-datagram interval, 0 = unknown */
+  uint8_t end_pending;     /* TX: last block queued, end at the next tick */
+  /* diagnostics (Section 2.6.7) */
+  uint16_t n_dg;           /* datagrams queued (TX) / received (RX) */
+  uint16_t dg_conf;        /* TX: datagram number at confirmation, 0 = never */
+  uint16_t n_bound;        /* TX: frames bound to the ephemeral slotframe (glue) */
 } eph_rec_t;
 
 typedef struct {
@@ -111,6 +135,9 @@ typedef struct {
 } eph_table_t;
 
 void eph_init(eph_table_t *t);
+/* Called once per record when it leaves ACTIVE (r->cause set), before it is
+   freed or starts draining / lingering; NULL: none. */
+void eph_set_end_hook(void (*hook)(const eph_rec_t *r, uint32_t now));
 
 /* Eligible DATA datagram of transfer `k` (block_cnt >= EPH_B_MIN) is being
    sent to next hop `next`. Creates a TX record if none exists; a TX record of
@@ -122,10 +149,17 @@ eph_rec_t *eph_tx_seen(eph_table_t *t, uint32_t now, eph_key_t k, uint8_t block_
                        uint16_t next);
 void eph_set_mask(eph_table_t *t, eph_rec_t *r, eph_mask_t mask);
 /* A frame of datagram `dg` of record r is queued (all frames of a datagram
-   are queued before the next datagram). */
-void eph_frame_queued(eph_rec_t *r, uint16_t dg);
-/* Eligible DATA datagram of transfer k received (relay or destination). */
-eph_rec_t *eph_rx_seen(eph_table_t *t, uint32_t now, eph_key_t k, uint8_t block_cnt);
+   are queued before the next datagram); last: the datagram carries the last
+   block of the message (the record ends, EPH_REL_LAST, at the next tick,
+   after all its frames are queued). */
+void eph_frame_queued(eph_rec_t *r, uint32_t now, uint16_t dg, int last);
+/* Eligible DATA datagram (block block_idx) of transfer k received (relay or
+   destination). The last block ends the RX record (EPH_REL_LAST, linger); a
+   last block without a record creates none. */
+eph_rec_t *eph_rx_seen(eph_table_t *t, uint32_t now, eph_key_t k, uint8_t block_cnt,
+                       uint8_t block_idx);
+/* Idle threshold of an ACTIVE record (ms). */
+uint32_t eph_idle_ms(const eph_rec_t *r);
 /* End of transfer k for every ACTIVE record of it: TX records drain, RX
    records linger (EPH_REL_SUCCESS) or are freed (other causes). Used for a
    PQ-Frag ACK seen (received or forwarded; k.src = DATA source), and for the

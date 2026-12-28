@@ -26,8 +26,19 @@ BURST 0, BURST 8 and ephemeral cells), from logs/runs/J0/<run>/COOJA.testlog:
   conservation (installs = freed + live);
 - counter consistency checks.
 
-Outputs: experiments/results/phase4_7b/J0_handshakes.csv, J0_smoke_runs.csv,
-J0_smoke_nodes.csv. No statistics: one seed per cell.
+- repeated coincidence (Section 2.6.7): exposures of the same (interfering
+  transmitter, exposed third-node sender) pair in consecutive 17-slot
+  slotframes (ASN // 17);
+- storm diagnosis (J1, PQCW_EPR / PQCW_EPF lines): hop transfers that got
+  ephemeral cells, confirmation datagram, transfers kept on Orchestra by a
+  full record table, and the share of ephemeral Tx opportunities lost to
+  EB / unicast / common cells.
+
+Usage: analyze_phase47b_smoke.py [J0|J1] [--repeat-only]
+Outputs: experiments/results/phase4_7b/<EXP>_handshakes.csv, <EXP>_smoke_runs.csv,
+<EXP>_smoke_nodes.csv, J1_smoke_diag.csv; --repeat-only writes only
+<EXP>_repeat_collisions.csv (used for J0, whose CSVs are kept unchanged).
+No statistics: one seed per cell.
 """
 import math
 import os
@@ -47,7 +58,9 @@ import run_experiments as rx  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "experiments", "results", "phase4_7b")
-RUNS = os.path.join(ROOT, "logs", "runs", "J0")
+EXP = next((a for a in sys.argv[1:] if not a.startswith("-")), "J0")
+RUNS = os.path.join(ROOT, "logs", "runs", EXP)
+SF_L = 17  # ephemeral slotframe / Orchestra unicast period
 KV = re.compile(r"(\w+)=([\w.-]+)")
 LOWPAN = "[WARN: 6LoWPAN   ] output: dropping packet"
 MAC_NOACK = 2
@@ -88,7 +101,7 @@ def read_log(path):
     event lists."""
     tags = {}
     tagged = defaultdict(dict)   # (prefix, node, tag[, side]) -> kv
-    ua, nak, bsk, rxl, lowpan, tsd = [], [], [], [], [], []
+    ua, nak, bsk, rxl, lowpan, tsd, epr, epf = [], [], [], [], [], [], [], []
     for line in open(path, errors="replace"):
         p = line.rstrip("\n").split(":", 2)
         if len(p) < 3 or not p[0].isdigit():
@@ -109,6 +122,14 @@ def read_log(path):
         elif msg.startswith("PQCW_RXL "):
             kv = dict(KV.findall(msg))
             rxl.append((t, nid, int(kv["asn"]), int(kv["by"])))
+        elif msg.startswith("PQCW_EPR "):
+            kv = {k: int(v) for k, v in KV.findall(msg)}
+            kv["t"] = t
+            epr.append(kv)
+        elif msg.startswith("PQCW_EPF "):
+            kv = {k: int(v) for k, v in KV.findall(msg)}
+            kv["t"] = t
+            epf.append(kv)
         elif msg.startswith(LOWPAN):
             lowpan.append((t, nid))
         elif msg.startswith("PQCW_TSD "):
@@ -128,7 +149,7 @@ def read_log(path):
             key = (pre, nid, tag) + ((kv["side"],) if pre == "PQCW_BST" else ())
             tagged[key] = kv
     return dict(tags=tags, tagged=tagged, ua=ua, nak=nak, bsk=bsk, rxl=rxl, lowpan=lowpan,
-                tsd=tsd)
+                tsd=tsd, epr=epr, epf=epf)
 
 
 def kvint(kv, k, default=0):
@@ -147,6 +168,8 @@ def interference(L, pos, rng, t0, t1):
     exp_n = exp_nak = 0
     base = defaultdict(lambda: [0, 0])
     exposed_senders = set()
+    pairs = set()   # (interfering transmitter, exposed sender, slotframe)
+    pairs_nak = set()
     for t, nid, dst, asn, co, sf, b, st, cls in L["ua"]:
         if not (t0 <= t <= t1) or sf not in (1, 2) or b == 1:
             continue
@@ -156,7 +179,9 @@ def interference(L, pos, rng, t0, t1):
                 continue
             if math.dist(pos[y], pos[dst]) <= rng:
                 hit = True
-                break
+                pairs.add((y, nid, asn // SF_L))
+                if st == MAC_NOACK:
+                    pairs_nak.add((y, nid, asn // SF_L))
         if hit:
             exp_n += 1
             exp_nak += st == MAC_NOACK
@@ -167,7 +192,13 @@ def interference(L, pos, rng, t0, t1):
     bn = sum(base[s][0] for s in exposed_senders)
     bk = sum(base[s][1] for s in exposed_senders)
     n_src = sum(len(v) for v in src.values())
+    rep_n = sum(1 for (y, v, n) in pairs if (y, v, n - 1) in pairs)
+    rep_k = sum(1 for (y, v, n) in pairs_nak if (y, v, n - 1) in pairs_nak)
     return dict(src_tx=n_src, exposed_att=exp_n, exposed_noack=exp_nak,
+                exposed_pair_sf=len(pairs), exposed_pairs=len({(y, v) for y, v, n in pairs}),
+                repeat_next_sf=rep_n,
+                repeat_next_sf_pct=100 * rep_n / len(pairs) if pairs else np.nan,
+                noack_pair_sf=len(pairs_nak), noack_repeat_next_sf=rep_k,
                 exposed_noack_pct=100 * exp_nak / exp_n if exp_n else np.nan,
                 base_att=bn, base_noack=bk, base_noack_pct=100 * bk / bn if bn else np.nan)
 
@@ -214,14 +245,15 @@ def eph_checks(tg, nodes, ztag, ua, t1):
         res["eph_qeph_end"] += kvint(e, "qeph")
         for k in ("inst_tx", "inst_rx", "freed", "confirms", "unconfirms", "cells_short",
                   "res_full", "drain_done", "drain_flush", "rel_ok", "rel_idle", "rel_max",
-                  "rel_path", "rel_leave", "rel_newer", "rel_fail"):
+                  "rel_path", "rel_leave", "rel_newer", "rel_fail", "rel_last", "rel_pidle"):
             sums[k] += kvint(e, k)
         for k in ("bound", "orch", "tx_occ", "rx_occ", "att", "att_ok", "att_noack",
                   "lost_eb_tx", "lost_eb_rx", "lost_uc_tx", "lost_uc_rx", "lost_cm_tx",
                   "lost_cm_rx", "won_eb_tx", "won_eb_rx", "won_uc_tx", "won_uc_rx", "won_cm_tx",
                   "won_cm_rx", "guard_skips", "ucrx_lost_eph", "add_fail", "rm_fail",
                   "orphan_cells", "orphan_flush", "meta_start", "meta_done", "meta_failed",
-                  "pace_n", "pace_sum_ms", "pace_max_ms", "path_parent", "path_nbr", "leaves"):
+                  "pace_n", "pace_sum_ms", "pace_max_ms", "path_parent", "path_nbr", "leaves",
+                  "opp", "opp_f", "lost_f_eb", "lost_f_uc", "lost_f_cm", "guard_f", "rot_idle"):
             sums[k] += kvint(u, k)
         if kvint(e, "inst_tx") + kvint(e, "inst_rx") != kvint(e, "freed") + kvint(e, "live"):
             bad.append(f"conservation_n{n}")
@@ -243,6 +275,55 @@ def eph_checks(tg, nodes, ztag, ua, t1):
     return res
 
 
+def eph_diag(L, t0, t1):
+    """Storm diagnosis from the per-record lines (PQCW_EPR) and table-full
+    refusals (PQCW_EPF) in [t0, t1]: hop transfer = (node, src, sid, msg, next)."""
+    tx = [r for r in L["epr"] if r["role"] == 1 and t0 <= r["t"] <= t1]
+    rx_ = [r for r in L["epr"] if r["role"] == 2 and t0 <= r["t"] <= t1]
+    ref = [r for r in L["epf"] if t0 <= r["t"] <= t1]
+    hk = lambda r: (r["id"], r["src"], r["sid"], r["msg"], r["next"])  # noqa: E731
+    with_rec = {hk(r) for r in tx}
+    refused = {hk(r) for r in ref if r["role"] == 1}
+    cells = {hk(r) for r in tx if r["cand"] > 0}
+    conf = {hk(r) for r in tx if r["conf"]}
+    used = {hk(r) for r in tx if r["bnd"] > 0}
+    e2e_all = {(r["src"], r["sid"], r["msg"]) for r in tx + [x for x in ref if x["role"] == 1]}
+    e2e_used = {(r["src"], r["sid"], r["msg"]) for r in tx if r["bnd"] > 0}
+    out = dict(
+        d_hop_transfers=len(with_rec | refused), d_with_record=len(with_rec),
+        d_with_cells=len(cells), d_confirmed=len(conf), d_used=len(used),
+        d_refused_full_only=len(refused - with_rec), d_refused_full_partly=len(refused & with_rec),
+        d_rx_refused_full=len({(r["id"], r["src"], r["sid"], r["msg"]) for r in ref
+                               if r["role"] == 2}),
+        d_tx_records=len(tx), d_rx_records=len(rx_),
+        d_rec_conf_dg1=sum(1 for r in tx if r["conf"] and r["dgc"] == 1),
+        d_rec_conf_dg2=sum(1 for r in tx if r["conf"] and r["dgc"] == 2),
+        d_rec_conf_dg3p=sum(1 for r in tx if r["conf"] and r["dgc"] >= 3),
+        d_rec_noconf_1dg=sum(1 for r in tx if not r["conf"] and r["ndg"] <= 1),
+        d_rec_noconf_2dgp=sum(1 for r in tx if not r["conf"] and r["ndg"] >= 2),
+        d_rec_cand_le4=sum(1 for r in tx if 0 < r["cand"] <= 4),
+        d_rec_cand_gt4=sum(1 for r in tx if r["cand"] > 4),
+        d_rec_cand0=sum(1 for r in tx if r["cand"] == 0),
+        d_e2e_transfers=len(e2e_all), d_e2e_used=len(e2e_used))
+    for c, nm in enumerate(("ok", "idle", "max", "path", "leave", "newer", "fail", "last",
+                            "pidle")):
+        out[f"d_tx_end_{nm}"] = sum(1 for r in tx if r["cause"] == c)
+        out[f"d_rx_end_{nm}"] = sum(1 for r in rx_ if r["cause"] == c)
+    return out
+
+
+def opp_pct(row):
+    """Share of ephemeral Tx opportunities lost (all / with a bound frame queued)."""
+    o, of = row.get("eph_opp", 0), row.get("eph_opp_f", 0)
+    out = {}
+    for h in ("eb", "uc", "cm"):
+        out[f"opp_lost_{h}_pct"] = 100 * row.get(f"eph_lost_{h}_tx", 0) / o if o else np.nan
+        out[f"oppf_lost_{h}_pct"] = 100 * row.get(f"eph_lost_f_{h}", 0) / of if of else np.nan
+    out["opp_guard_pct"] = 100 * row.get("eph_guard_skips", 0) / o if o else np.nan
+    out["oppf_guard_pct"] = 100 * row.get("eph_guard_f", 0) / of if of else np.nan
+    return out
+
+
 def bst_sum(tg, nodes, a, z):
     out = defaultdict(int)
     for n in nodes:
@@ -262,15 +343,15 @@ def chain():
     old_res, old_ar = rx.RES_DIR, ar.RES
     rx.RES_DIR, ar.RES = OUT, OUT
     try:
-        rx.parse("J0")
+        rx.parse(EXP)
     finally:
         rx.RES_DIR, ar.RES = old_res, old_ar
-    H = pd.read_csv(os.path.join(OUT, "J0_handshakes.csv"))
+    H = pd.read_csv(os.path.join(OUT, f"{EXP}_handshakes.csv"))
     H = H[H.scen != "storm"].copy()
-    Rr = pd.read_csv(os.path.join(OUT, "J0_runs.csv"))
-    write(Rr[Rr.scen != "storm"], "J0_runs.csv")
+    Rr = pd.read_csv(os.path.join(OUT, f"{EXP}_runs.csv"))
+    write(Rr[Rr.scen != "storm"], f"{EXP}_runs.csv")
     H["mode"] = H.scen
-    write(H, "J0_handshakes.csv")
+    write(H, f"{EXP}_handshakes.csv")
     rows, nrows = [], []
     for name, g in H.groupby("name"):
         hops = int(g.hops.iloc[0])
@@ -324,6 +405,9 @@ def common(L, tags, nodes, mode, a, z, t0, t1, pos, rng, relays):
     row.update(bst_sum(tags, nodes, a, z))
     if mode == "eph":
         row.update(eph_checks(tags, nodes, "z", L["ua"], t1))
+        row.update(opp_pct(row))
+        if L["epr"] or L["epf"]:
+            row.update(eph_diag(L, t0, t1))
     return row
 
 
@@ -349,14 +433,13 @@ def storm():
     if not names:
         return [], []
     with tempfile.TemporaryDirectory() as tmp:
-        os.symlink(RUNS, os.path.join(tmp, "J0all"))
-        os.makedirs(os.path.join(tmp, "J0"))
+        os.makedirs(os.path.join(tmp, EXP))
         for x in names:
-            os.symlink(os.path.join(RUNS, x), os.path.join(tmp, "J0", x))
+            os.symlink(os.path.join(RUNS, x), os.path.join(tmp, EXP, x))
         old_runs, old_res = p45.RUNS, p45.RES
         p45.RUNS, p45.RES = tmp, tmp
         try:
-            N, R = p45.parse_mesh("J0")
+            N, R = p45.parse_mesh(EXP)
         finally:
             p45.RUNS, p45.RES = old_runs, old_res
     rows, nrows = [], []
@@ -395,12 +478,43 @@ def storm():
                                                          "eph_qeph_end", "leak",
                                                          "checks_failed",
                                                          "eph_nodes_checked")})
+            if L["epr"] or L["epf"]:
+                # records of the storm: start of the storm to the final tag z
+                row.update(eph_diag(L, t_s, t_z))
         rows.append(row)
         nrows += node_rows(L, tags, list(range(1, 21)), row, "s", "x")
     return rows, nrows
 
 
+def repeat_only():
+    """Repeated-coincidence metric of an existing run set, written to its own
+    CSV (the run set's other CSVs stay unchanged)."""
+    H = pd.read_csv(os.path.join(OUT, f"{EXP}_handshakes.csv"))
+    rows = []
+    for name, g in H.groupby("name"):
+        d = os.path.join(RUNS, name)
+        L = read_log(os.path.join(d, "COOJA.testlog"))
+        pos, rng = csc_geometry(os.path.join(d, "sim.csc"))
+        seqs = sorted(g.seq.astype(int))
+        t0 = L["tags"].get(f"b{seqs[0]}", 0)
+        t1 = L["tags"].get("z", L["tags"].get(f"e{seqs[-1]}", 10 ** 15))
+        rows.append(dict(topology=f"chain{int(g.hops.iloc[0])}", prr=g.prr.iloc[0],
+                         system=g.system.iloc[0], mode=g.scen.iloc[0], run=name,
+                         **interference(L, pos, rng, t0, t1)))
+    for name in sorted(x for x in os.listdir(RUNS) if x.startswith("storm_")):
+        d = os.path.join(RUNS, name)
+        L = read_log(os.path.join(d, "COOJA.testlog"))
+        pos, rng = csc_geometry(os.path.join(d, "sim.csc"))
+        rows.append(dict(topology="storm20", prr=rx.MESH_RX,
+                         system=name.split("_tsch_")[0][len("storm_"):], mode=mode_of(name),
+                         run=name, **interference(L, pos, rng, L["tags"]["s"], L["tags"]["x"])))
+    write(pd.DataFrame(rows), f"{EXP}_repeat_collisions.csv")
+
+
 def main():
+    if "--repeat-only" in sys.argv:
+        repeat_only()
+        return
     rows, nrows = chain()
     r2, n2 = storm()
     S = pd.DataFrame(rows + r2)
@@ -408,8 +522,8 @@ def main():
     S["o"] = S["mode"].map(order)
     S = S.sort_values(["topology", "prr", "system", "o"], ascending=[True, False, True, True])
     S = S.drop(columns="o")
-    write(S, "J0_smoke_runs.csv")
-    write(pd.DataFrame(nrows + n2), "J0_smoke_nodes.csv")
+    write(S, f"{EXP}_smoke_runs.csv")
+    write(pd.DataFrame(nrows + n2), f"{EXP}_smoke_nodes.csv")
 
 
 if __name__ == "__main__":

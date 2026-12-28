@@ -76,6 +76,29 @@ eph_mask_t eph_tx_set(uint16_t s, uint16_t x, eph_mask_t excl) {
   return m;
 }
 
+eph_mask_t eph_tx_cand(uint16_t s, uint16_t x, eph_mask_t excl) {
+  return eph_rx_set(x) & ~(excl | ((eph_mask_t)1u << eph_h(s)));
+}
+
+eph_mask_t eph_tx_active(uint16_t s, uint16_t x, eph_mask_t cand, uint32_t sfn) {
+  uint8_t list[EPH_L];
+  unsigned n = 0;
+  eph_mask_t m = 0;
+  if(eph_popcount(cand) <= EPH_N) {
+    return cand;
+  }
+  for(unsigned i = 0; i < EPH_L; i++) {
+    if(cand & ((eph_mask_t)1u << i)) {
+      list[n++] = (uint8_t)i;
+    }
+  }
+  shuffle(list, n, ((uint32_t)s << 16) ^ x ^ (sfn * 0x85ebca6bu) ^ 0xc2b2ae35u);
+  for(unsigned i = 0; i < EPH_N; i++) {
+    m |= (eph_mask_t)1u << list[i];
+  }
+  return m;
+}
+
 uint32_t eph_pace_slots(uint8_t k, uint16_t etx_x128, uint8_t n, uint16_t c_x1000,
                         uint16_t beta_x100) {
   uint64_t num, den;
@@ -95,8 +118,36 @@ static int key_eq(eph_key_t a, eph_key_t b) {
   return a.src == b.src && a.sid == b.sid && a.msg == b.msg;
 }
 
+static void (*end_hook)(const eph_rec_t *r, uint32_t now);
+
 void eph_init(eph_table_t *t) {
   memset(t, 0, sizeof(*t));
+}
+
+void eph_set_end_hook(void (*hook)(const eph_rec_t *r, uint32_t now)) {
+  end_hook = hook;
+}
+
+static void gap_note(eph_rec_t *r, uint32_t now) {
+  if(r->n_dg > 0) {
+    uint32_t g = now - r->t_dg;
+    r->gap_ms = r->gap_ms == 0 ? (g ? g : 1u) : (3u * r->gap_ms + g) / 4u;
+  }
+  r->t_dg = now;
+  if(r->n_dg < 0xffffu) {
+    r->n_dg++;
+  }
+}
+
+uint32_t eph_idle_ms(const eph_rec_t *r) {
+  uint32_t k = r->role == EPH_ROLE_RX ? EPH_PIDLE_RX_K : EPH_PIDLE_TX_K;
+  uint32_t lo = r->role == EPH_ROLE_RX ? EPH_PIDLE_RX_MIN_MS : EPH_PIDLE_TX_MIN_MS;
+  uint32_t v;
+  if(r->gap_ms == 0) {
+    return EPH_IDLE_MS;
+  }
+  v = r->gap_ms > EPH_IDLE_MS ? EPH_IDLE_MS : k * r->gap_ms;
+  return v < lo ? lo : v > EPH_IDLE_MS ? EPH_IDLE_MS : v;
 }
 
 static void rec_free(eph_table_t *t, eph_rec_t *r) {
@@ -111,12 +162,15 @@ static void rec_end(eph_table_t *t, uint32_t now, eph_rec_t *r, uint8_t cause) {
   }
   t->st.released[cause]++;
   r->cause = cause;
+  if(end_hook != NULL) {
+    end_hook(r, now);
+  }
   if(cause == EPH_REL_LEAVE) {
     rec_free(t, r);
   } else if(r->role == EPH_ROLE_TX) {
     r->state = EPH_ST_DRAINING;
     r->t_end = now + EPH_DRAIN_MS;
-  } else if(cause == EPH_REL_SUCCESS) {
+  } else if(cause == EPH_REL_SUCCESS || cause == EPH_REL_LAST) {
     r->state = EPH_ST_LINGER;
     r->t_end = now + EPH_LINGER_MS;
   } else {
@@ -188,10 +242,14 @@ void eph_set_mask(eph_table_t *t, eph_rec_t *r, eph_mask_t mask) {
   }
 }
 
-void eph_frame_queued(eph_rec_t *r, uint16_t dg) {
+void eph_frame_queued(eph_rec_t *r, uint32_t now, uint16_t dg, int last) {
   if(r->cur_cnt == 0 || dg != r->cur_dg) {
     r->cur_dg = dg;
     r->cur_cnt = 0;
+    gap_note(r, now);
+  }
+  if(last) {
+    r->end_pending = 1;
   }
   if(r->cur_cnt < 0xffu) {
     r->cur_cnt++;
@@ -201,8 +259,10 @@ void eph_frame_queued(eph_rec_t *r, uint16_t dg) {
   }
 }
 
-eph_rec_t *eph_rx_seen(eph_table_t *t, uint32_t now, eph_key_t k, uint8_t block_cnt) {
+eph_rec_t *eph_rx_seen(eph_table_t *t, uint32_t now, eph_key_t k, uint8_t block_cnt,
+                       uint8_t block_idx) {
   eph_rec_t *r;
+  int last = (unsigned)block_idx + 1u >= block_cnt;
   if(block_cnt < EPH_B_MIN) {
     return NULL;
   }
@@ -212,9 +272,16 @@ eph_rec_t *eph_rx_seen(eph_table_t *t, uint32_t now, eph_key_t k, uint8_t block_
     if(r->role == EPH_ROLE_RX && r->state != EPH_ST_FREE && key_eq(r->key, k)) {
       if(r->state == EPH_ST_ACTIVE) {
         r->t_last = now;
+        gap_note(r, now);
+        if(last) {
+          rec_end(t, now, r, EPH_REL_LAST);
+        }
       }
       return r;
     }
+  }
+  if(last) {
+    return NULL; /* nothing more of this round to receive */
   }
   r = alloc(t);
   if(r == NULL) {
@@ -225,6 +292,7 @@ eph_rec_t *eph_rx_seen(eph_table_t *t, uint32_t now, eph_key_t k, uint8_t block_
   r->key = k;
   r->next = EPH_NONE;
   r->t_start = r->t_last = now;
+  gap_note(r, now);
   t->st.installs_rx++;
   return r;
 }
@@ -252,6 +320,9 @@ void eph_frame_done(eph_table_t *t, uint32_t now, eph_key_t k, uint16_t next, in
       if(!r->confirmed && r->fpd > 0 && r->ok_run >= 2u * r->fpd - 1u) {
         r->confirmed = 1;
         r->t_conf = now;
+        if(r->dg_conf == 0) {
+          r->dg_conf = r->n_dg;
+        }
         t->st.confirms++;
       }
     } else {
@@ -323,8 +394,12 @@ void eph_tick(eph_table_t *t, uint32_t now, unsigned (*queued)(uint16_t next),
     eph_rec_t *r = &t->rec[i];
     switch(r->state) {
     case EPH_ST_ACTIVE:
-      if((uint32_t)(now - r->t_last) >= EPH_IDLE_MS) {
+      if(r->end_pending) {
+        rec_end(t, now, r, EPH_REL_LAST);
+      } else if((uint32_t)(now - r->t_last) >= EPH_IDLE_MS) {
         rec_end(t, now, r, EPH_REL_IDLE);
+      } else if((uint32_t)(now - r->t_last) >= eph_idle_ms(r)) {
+        rec_end(t, now, r, EPH_REL_PIDLE);
       } else if((uint32_t)(now - r->t_start) >= EPH_MAX_MS) {
         rec_end(t, now, r, EPH_REL_MAX);
       }

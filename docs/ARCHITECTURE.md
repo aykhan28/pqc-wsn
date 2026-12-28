@@ -731,6 +731,80 @@ queue-probe wrappers). Details fixed during implementation:
   handshake (`gen_csc.py --tail-s`), then tag z on every node; the storm runs use the
   tag z at the end of the 600 s recovery window.
 
+#### 2.6.7 Stage 1 revision: early release, rotating Tx offsets, storm diagnostics
+
+Three changes after the J0 smoke test (seed 1; Section 2.6.6), smoke-tested again as
+experiment J1 (same 30 runs; firmware suffix `_j1`). The b0 / b8 builds do not
+contain the ephemeral module and are unchanged.
+
+**1. Early release.** In J0 most records ended by the fixed 20 s idle timeout (storm:
+673 and 524 idle releases against 50 and 117 by a PQ-Frag ACK), so Rx cells stayed
+installed at least 20 s after the last block.
+
+- *Receiver (RX record):* ends on the datagram that carries the last block of the
+  message (`block_idx = block_cnt − 1`, cause `LAST`, then the 2 s linger), on a PQ-Frag
+  ACK (`SUCCESS`), or after `3 · T̂_pace` without a datagram (`PIDLE`). The fixed 20 s
+  timeout (`IDLE`) remains only as the upper bound. A last block without a record
+  installs none (a retransmission round that only repeats the last block).
+- *T̂_pace* is the measured interval between eligible datagrams of the record (EWMA,
+  weight 1/4, starting at the second datagram). Relays and the destination do not know
+  the source's T_pace (Section 2.6.2), and PQ-Frag's header is not extended, so the
+  receiver measures it. Floor 1.5 s; until two datagrams are seen, only the 20 s bound
+  applies.
+- *Sender (TX record), required counterpart:* a sender that kept binding frames after
+  the receiver released its Rx cells would transmit into cells nobody listens to. The
+  TX record therefore ends (draining, Section 2.6.3) once the datagram with the last
+  block is queued (cause `LAST`, at the next 250 ms tick, after all its frames are
+  queued), on a PQ-Frag ACK, or after `2 · T̂_pace` (floor 1 s) without a new
+  datagram (`PIDLE`): the factor 2 < 3 makes the sender stop before the receiver. A
+  retransmission round then starts a new record, which needs a new hop confirmation
+  (2F − 1 acknowledged frames over Orchestra) before it binds frames.
+- Release causes stay counted per node (`rel_ok`, `rel_idle`, `rel_last`, `rel_pidle`,
+  `rel_path`, `rel_newer`, `rel_fail`, `rel_leave`, `rel_max`) and per record.
+
+**2. Rotating Tx offsets.** Because the ephemeral slotframe and Orchestra's unicast
+slotframe both have 17 slots, an ephemeral Tx cell that coincides with a third node's
+unicast cell coincides in every slotframe. Now:
+
+- every offset of R_X that is not excluded is a *candidate* and gets a Tx link
+  (`eph_tx_cand`); the exclusions are unchanged: h(S), the sender's Orchestra unicast
+  Rx / Tx offsets, the Tx cells of its other next hops and, at a relay, its own
+  installed ephemeral Rx set;
+- in ephemeral slotframe n = ⌊ASN / 17⌋ only min(4, |candidates|) of them are used:
+  the first entries of a permutation of the candidates seeded with (S, X, n)
+  (`eph_tx_active`). A candidate not used in slotframe n serves no frame (the
+  `tsch_queue_get_unicast_packet_for_any()` wrapper evaluates the rotation for the ASN
+  being scheduled), so TSCH runs the backup Rx link of that timeslot, if any;
+- the receiver listens on all 8 cells of R_X and needs no rotation state: sender and
+  receiver stay consistent by construction;
+- with |candidates| ≤ 4 nothing rotates. A used offset is used again in the next
+  slotframe with probability 4 / |candidates| (unit test: 57 % over 1444 sender /
+  receiver pairs with ≥ 5 candidates, against 100 % before);
+- pacing uses n = min(4, |candidates|); `cells_short` still counts records with fewer
+  than 4 candidates.
+
+Reported in addition to the interference metric of Section 2.6.4: the number of
+(interfering transmitter, exposed third-node sender, slotframe) triples and how many of
+them recur in the next slotframe for the same pair (`repeat_next_sf`).
+
+**3. Storm diagnostics (measurement only).**
+
+- `PQCW_EPR` line per record when it leaves ACTIVE: role, transfer, next hop, cause,
+  candidate count, confirmed, datagram number at confirmation, datagrams, bound frames,
+  measured interval, duration.
+- `PQCW_EPF` line when a transfer finds the record table full (once per run of refusals
+  of the same transfer and next hop).
+- Ephemeral Tx *opportunities*: used (rotation-active) ephemeral Tx cells as TSCH
+  schedules them (`opp`), and those with an ephemeral-bound frame queued to their next
+  hop (`opp_f`); of those, the ones executed as an EB, unicast or common link instead
+  (`lost_f_eb`, `lost_f_uc`, `lost_f_cm`) or skipped by the EB guard (`guard_f`).
+  Candidate cells not used in their slotframe are counted apart (`rot_idle`).
+- From these, per run: hop transfers (node, transfer, next hop) that got a record,
+  cells, a confirmation and bound frames; records by confirmation datagram (by
+  construction the earliest is datagram 2 when F > 1, since 2F − 1 frames span two
+  datagrams); hop transfers refused by a full table and never given a record (kept on
+  Orchestra); and the shares of opportunities lost per Orchestra slotframe.
+
 ## 3. Pillar 3 — Downgrade-Resistant Adaptive PQC Controller
 
 ### 3.1 Inputs (sampled every window `W`, default 60 s)

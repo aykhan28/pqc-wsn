@@ -22,6 +22,12 @@
  * - The TSCH queue wrappers of pqcw-queue-probe.c report enqueued, sent and
  *   freed frames (pqcw_eph_on_add / _on_sent / _on_free) for hop
  *   confirmation, the ephemeral-bound queue count and the use counters.
+ * - Section 2.6.7: every candidate Tx offset of R_X gets a link; in each
+ *   ephemeral slotframe only min(4, candidates) of them are used, chosen by
+ *   eph_tx_active() from (self, next hop, ASN / EPH_L); records end early
+ *   on the last block or after K x the measured inter-datagram interval;
+ *   per-record end lines (PQCW_EPR), table-full refusals (PQCW_EPF) and Tx
+ *   opportunity counters for the storm diagnosis.
  * - A 250 ms ctimer runs eph_tick() (timeouts, draining), detects parent
  *   switches, neighbour removal and TSCH leave, and keeps the installed cells
  *   equal to the cells implied by the live records (plus the Tx cells of a
@@ -123,7 +129,16 @@ struct pqcw_eph_cnt {
   uint32_t meta_start, meta_done, meta_failed, meta_rx;
   uint32_t pace_n, pace_sum_ms, pace_max_ms;
   uint32_t path_parent, path_nbr, leaves;
+  /* Section 2.6.7: Tx opportunities = used (rotation-active) ephemeral Tx
+     cells as scheduled; _f: with an ephemeral-bound frame queued to its next
+     hop. lost_f[h]: of those, executed as a link of handle h instead. */
+  uint32_t opp, opp_f, lost_f[3], guard_f, rot_idle;
 } pqcw_eph_cnt;
+
+/* ASN of the timeslot being scheduled (link selection wrapper), else the
+   current one: the rotation of a Tx cell depends on the slotframe number. */
+static uint8_t eval_set;
+static struct tsch_asn_t eval_asn;
 
 /* ------------------------------------------------------------------ */
 static uint32_t now_ms(void) {
@@ -200,6 +215,15 @@ static eph_mask_t inst_tx_to(uint16_t next) {
     }
   }
   return m;
+}
+
+/* Is the installed Tx cell at offset b used in the slotframe of ASN a? */
+static int rot_active(unsigned b, const struct tsch_asn_t *a) {
+  uint16_t nx = b < EPH_L ? inst[b] : EPH_NONE;
+  if(nx == EPH_NONE || nx == CELL_RX) {
+    return 0;
+  }
+  return (eph_tx_active(self_id, nx, inst_tx_to(nx), a->ls4b / EPH_L) >> b) & 1u;
 }
 
 /* Installs / removes links so that the installed cells equal the wanted ones. */
@@ -325,6 +349,32 @@ static eph_key_t key_of(uint16_t src, uint16_t sid, uint8_t msg) {
   return k;
 }
 
+/* Table-full refusal, logged once per (role, transfer, next hop) run. */
+static void log_full(uint8_t role, eph_key_t k, uint16_t next) {
+  static struct {
+    uint8_t role;
+    eph_key_t k;
+    uint16_t next;
+  } last;
+  if(last.role == role && last.next == next && last.k.src == k.src && last.k.sid == k.sid &&
+     last.k.msg == k.msg) {
+    return;
+  }
+  last.role = role;
+  last.k = k;
+  last.next = next;
+  printf("PQCW_EPF id=%u role=%u src=%u sid=%u msg=%u next=%u\n", node_id, role, k.src, k.sid,
+         k.msg, next);
+}
+
+/* Per-record line when a record leaves ACTIVE. */
+static void end_hook(const eph_rec_t *r, uint32_t now) {
+  printf("PQCW_EPR id=%u role=%u src=%u sid=%u msg=%u next=%u cause=%u cand=%u conf=%u"
+         " dgc=%u ndg=%u bnd=%u gap=%lu dur=%lu\n", node_id, r->role, r->key.src, r->key.sid,
+         r->key.msg, r->next, r->cause, eph_popcount(r->mask), r->dg_conf != 0, r->dg_conf,
+         r->n_dg, r->n_bound, (unsigned long)r->gap_ms, (unsigned long)(now - r->t_start));
+}
+
 /* ------------------------------------------------------------------ */
 int
 pqcw_eph_packet_ready(void)
@@ -355,8 +405,12 @@ pqcw_eph_packet_ready(void)
   }
   {
     eph_key_t k = key_of(v.src, v.sid, v.msg);
+    uint32_t full0 = tab.st.res_full;
     eph_rec_t *rec = eph_tx_seen(&tab, now_ms(), k, v.block_cnt, next);
     struct nbr_ent *e;
+    if(tab.st.res_full != full0) {
+      log_full(EPH_ROLE_TX, k, next);
+    }
     if(rec == NULL || (e = nbr_get(next, ra)) == NULL) {
       return r;
     }
@@ -366,7 +420,7 @@ pqcw_eph_packet_ready(void)
         uint16_t cn[EPH_L];
         eph_mask_t rx;
         (void)eph_cells_wanted(&tab, self_id, cn, &rx);
-        m = eph_tx_set(self_id, next, orchestra_uc_mask() | rx | eph_tx_mask_others(&tab, next));
+        m = eph_tx_cand(self_id, next, orchestra_uc_mask() | rx | eph_tx_mask_others(&tab, next));
       }
       eph_set_mask(&tab, rec, m);
       if(m != 0) {
@@ -374,7 +428,7 @@ pqcw_eph_packet_ready(void)
       }
       sync_cells();
     }
-    eph_frame_queued(rec, v.dg);
+    eph_frame_queued(rec, now_ms(), v.dg, (unsigned)(v.dg & 0xffu) + 1u >= v.block_cnt);
     pend.valid = 1;
     pend.key = k;
     pend.next = next;
@@ -385,6 +439,9 @@ pqcw_eph_packet_ready(void)
       packetbuf_set_attr(PACKETBUF_ATTR_TSCH_CHANNEL_OFFSET, 0xffff);
       pend.in_eph = 1;
       pqcw_eph_cnt.bound++;
+      if(rec->n_bound < 0xffffu) {
+        rec->n_bound++;
+      }
     } else {
       pqcw_eph_cnt.orch++;
     }
@@ -398,8 +455,13 @@ __wrap_tcpip_input(void)
   struct pqf_view v;
   if(started && parse_uip(&v)) {
     if(v.type == PQF_T_DATA && v.block_cnt >= EPH_B_MIN) {
-      if(eph_rx_seen(&tab, now_ms(), key_of(v.src, v.sid, v.msg), v.block_cnt) != NULL) {
+      eph_key_t k = key_of(v.src, v.sid, v.msg);
+      uint32_t full0 = tab.st.res_full;
+      if(eph_rx_seen(&tab, now_ms(), k, v.block_cnt, (uint8_t)(v.dg & 0xffu)) != NULL) {
         sync_cells();
+      }
+      if(tab.st.res_full != full0) {
+        log_full(EPH_ROLE_RX, k, EPH_NONE);
       }
     } else if(v.type == PQF_T_ACK) {
       eph_end(&tab, now_ms(), key_of(v.dst, v.sid, v.msg), EPH_REL_SUCCESS);
@@ -502,9 +564,10 @@ __wrap_tsch_queue_get_unicast_packet_for_any(struct tsch_neighbor **n, struct ts
     struct nbr_ent *e;
     struct tsch_neighbor *tn;
     struct tsch_packet *p;
-    if(nx == EPH_NONE || nx == CELL_RX || (e = nbr_get(nx, NULL)) == NULL ||
-       (tn = tsch_queue_get_nbr(&e->addr)) == NULL) {
-      return NULL;
+    if(nx == EPH_NONE || nx == CELL_RX || !rot_active(link->timeslot,
+                                                        eval_set ? &eval_asn : &tsch_current_asn) ||
+       (e = nbr_get(nx, NULL)) == NULL || (tn = tsch_queue_get_nbr(&e->addr)) == NULL) {
+      return NULL; /* not this neighbour's cell, or not used in this slotframe */
     }
     p = tsch_queue_get_packet_for_nbr(tn, link);
     if(p != NULL && n != NULL) {
@@ -559,7 +622,10 @@ __wrap_tsch_schedule_get_next_active_link(struct tsch_asn_t *asn, uint16_t *time
   }
   a = *asn;
   TSCH_ASN_INC(a, *time_offset);
+  eval_asn = a;
+  eval_set = 1;
   eff = effective(l, backup_link != NULL ? *backup_link : NULL);
+  eval_set = 0;
   ucrx = link_at(1, &a, LINK_OPTION_RX);
   if(ucrx != NULL && eff != ucrx && eff->slotframe_handle < 4) {
     pqcw_eph_cnt.ucrx_lost[eff->slotframe_handle]++;
@@ -573,11 +639,24 @@ __wrap_tsch_schedule_get_next_active_link(struct tsch_asn_t *asn, uint16_t *time
     int etx = (e->link_options & LINK_OPTION_TX) != 0;
     uint16_t next = etx && e->timeslot < EPH_L ? inst[e->timeslot] : EPH_NONE;
     uint32_t sfn = a.ls4b / EPH_L;
+    int wf;
+    if(etx && !rot_active(e->timeslot, &a)) {
+      /* candidate cell not used in this slotframe: no frame (for_any), TSCH
+         runs the backup Rx link if any; not an opportunity */
+      pqcw_eph_cnt.rot_idle++;
+      return l;
+    }
+    wf = etx && queued_eph(next) > 0;
+    if(etx) {
+      pqcw_eph_cnt.opp++;
+      pqcw_eph_cnt.opp_f += wf;
+    }
     if(l == e) {
       struct tsch_link *ebrx = link_at(0, &a, LINK_OPTION_RX);
       if(etx && ebrx != NULL && PQCW_EPH_EB_GUARD) {
         /* EB guard: the time source's EB Rx cell instead of the ephemeral Tx */
         pqcw_eph_cnt.guard_skips++;
+        pqcw_eph_cnt.guard_f += wf;
         cw_note(next, sfn, 1);
         if(backup_link != NULL) {
           *backup_link = NULL;
@@ -604,6 +683,9 @@ __wrap_tsch_schedule_get_next_active_link(struct tsch_asn_t *asn, uint16_t *time
     } else {
       if(eff->slotframe_handle < 3) {
         pqcw_eph_cnt.lost[eff->slotframe_handle][etx ? 0 : 1]++;
+        if(wf) {
+          pqcw_eph_cnt.lost_f[eff->slotframe_handle]++;
+        }
       }
       if(etx) {
         cw_note(next, sfn, 1);
@@ -650,7 +732,10 @@ pqcw_eph_pace_ms(uint16_t sid, uint8_t msg, uint8_t k)
   if(ls != NULL && ls->etx != 0) {
     etx = ls->etx;
   }
-  slots = eph_pace_slots(k, etx, (uint8_t)eph_popcount(r->mask), c, EPH_BETA_X100);
+  {
+    unsigned n = eph_popcount(r->mask);
+    slots = eph_pace_slots(k, etx, (uint8_t)(n > EPH_N ? EPH_N : n), c, EPH_BETA_X100);
+  }
   ms = slots * 10u;
   pqcw_eph_cnt.pace_n++;
   pqcw_eph_cnt.pace_sum_ms += ms;
@@ -758,6 +843,7 @@ pqcw_eph_init(void)
     inst[i] = EPH_NONE;
   }
   pqf_set_meta_hook(meta_cb);
+  eph_set_end_hook(end_hook);
   started = 1;
   ctimer_set(&tick_ct, CLOCK_SECOND / 4, tick, NULL);
 }
@@ -776,7 +862,7 @@ pqcw_eph_print(const char *tag_s)
   printf("PQCW_EPH id=%u tag=%s live=%u cells=%u wanted=%u qeph=%u inst_tx=%lu inst_rx=%lu"
          " rel_ok=%lu rel_idle=%lu rel_max=%lu rel_path=%lu rel_leave=%lu rel_newer=%lu"
          " rel_fail=%lu freed=%lu res_full=%lu drain_done=%lu drain_flush=%lu confirms=%lu"
-         " unconfirms=%lu cells_short=%lu\n",
+         " unconfirms=%lu cells_short=%lu rel_last=%lu rel_pidle=%lu\n",
          node_id, tag_s, eph_live(&tab), n_inst, wanted, qe, (unsigned long)s->installs_tx,
          (unsigned long)s->installs_rx, (unsigned long)s->released[EPH_REL_SUCCESS],
          (unsigned long)s->released[EPH_REL_IDLE], (unsigned long)s->released[EPH_REL_MAX],
@@ -784,7 +870,8 @@ pqcw_eph_print(const char *tag_s)
          (unsigned long)s->released[EPH_REL_NEWER], (unsigned long)s->released[EPH_REL_FAILED],
          (unsigned long)s->freed, (unsigned long)s->res_full, (unsigned long)s->drain_done,
          (unsigned long)s->drain_flush, (unsigned long)s->confirms, (unsigned long)s->unconfirms,
-         (unsigned long)s->cells_short);
+         (unsigned long)s->cells_short, (unsigned long)s->released[EPH_REL_LAST],
+         (unsigned long)s->released[EPH_REL_PIDLE]);
   printf("PQCW_EPU id=%u tag=%s bound=%lu orch=%lu tx_occ=%lu rx_occ=%lu att=%lu att_ok=%lu"
          " att_noack=%lu lost_eb_tx=%lu lost_eb_rx=%lu lost_uc_tx=%lu lost_uc_rx=%lu"
          " lost_cm_tx=%lu lost_cm_rx=%lu won_eb_tx=%lu won_eb_rx=%lu won_uc_tx=%lu"
@@ -792,7 +879,8 @@ pqcw_eph_print(const char *tag_s)
          " ucrx_lost_uc=%lu ucrx_lost_cm=%lu ucrx_lost_eph=%lu add_fail=%lu rm_fail=%lu"
          " orphan_cells=%lu orphan_flush=%lu meta_start=%lu meta_done=%lu meta_failed=%lu"
          " meta_rx=%lu pace_n=%lu pace_sum_ms=%lu pace_max_ms=%lu path_parent=%lu"
-         " path_nbr=%lu leaves=%lu\n",
+         " path_nbr=%lu leaves=%lu opp=%lu opp_f=%lu lost_f_eb=%lu lost_f_uc=%lu"
+         " lost_f_cm=%lu guard_f=%lu rot_idle=%lu\n",
          node_id, tag_s, (unsigned long)c->bound, (unsigned long)c->orch,
          (unsigned long)c->tx_occ, (unsigned long)c->rx_occ, (unsigned long)c->att,
          (unsigned long)c->att_ok, (unsigned long)c->att_noack,
@@ -809,5 +897,8 @@ pqcw_eph_print(const char *tag_s)
          (unsigned long)c->meta_start, (unsigned long)c->meta_done,
          (unsigned long)c->meta_failed, (unsigned long)c->meta_rx, (unsigned long)c->pace_n,
          (unsigned long)c->pace_sum_ms, (unsigned long)c->pace_max_ms,
-         (unsigned long)c->path_parent, (unsigned long)c->path_nbr, (unsigned long)c->leaves);
+         (unsigned long)c->path_parent, (unsigned long)c->path_nbr, (unsigned long)c->leaves,
+         (unsigned long)c->opp, (unsigned long)c->opp_f, (unsigned long)c->lost_f[0],
+         (unsigned long)c->lost_f[1], (unsigned long)c->lost_f[2], (unsigned long)c->guard_f,
+         (unsigned long)c->rot_idle);
 }
