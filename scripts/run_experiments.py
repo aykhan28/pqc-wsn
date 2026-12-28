@@ -133,6 +133,7 @@ E47_PRRS = [0.75, 0.70]
 # I1 chain, I2 20-node storm with a 600 s recovery window.
 BURSTS = [0, 4, 8]
 I1_SYSTEMS = ["baseline_sig", "kem_auth_pqfrag", "full_adaptive"]
+I1_DIAG_SYSTEMS = ["baseline_sig", "kem_auth_pqfrag"]
 I1_DGRAM = {"baseline_sig": 1152, "kem_auth_pqfrag": 0, "full_adaptive": 0}
 I2_RUNS = (("kem_auth_pqfrag", 0), ("full_adaptive", 1))
 I_SEEDS = 10
@@ -188,6 +189,9 @@ def fw_variants(fwset):
         v = [(s, "tsch", "fair", 0, I1_DGRAM[s]) for s in I1_SYSTEMS]
     elif fwset == "I2":
         v = [(s, "tsch", "fair", 0, MESH_DGRAM[s]) for s, _adm in I2_RUNS]
+    elif fwset == "I1diag":
+        # Phase 4.7a: I1 multi-hop burst failure of (a), diagnosis logs.
+        v = [(s, "tsch", "fair", 1, I1_DGRAM[s]) for s in I1_DIAG_SYSTEMS]
     elif fwset == "Hdiag47":
         # Phase 4.7a: Hdiag with the PQCW_FIX47 fixes (validation of the fix).
         v = [(s, "tsch", "fair", 1, MESH_DGRAM[s]) for s, _adm in HDIAG_RUNS]
@@ -212,14 +216,14 @@ def build_firmware(fwset="base"):
     os.makedirs(FW_DIR, exist_ok=True)
     node = os.path.join(ROOT, "src", "node")
     log = open(os.path.join(ROOT, "logs", f"fw_build_{fwset}.log"), "w")
-    bursts = BURSTS if fwset in ("I1", "I2") else [None]
+    bursts = BURSTS if fwset in ("I1", "I2") else [0, 4] if fwset == "I1diag" else [None]
     for (s, m, q, diag, dgram), burst in ((v, b) for v in fw_variants(fwset) for b in bursts):
         subprocess.run(["make", "TARGET=cooja", "clean"], cwd=node, stdout=log, stderr=log)
         cmd = ["make", "-j8", "TARGET=cooja", "pqc-node.cooja", f"PQCW_CFG={s}",
                f"PQCW_MAC={m}", f"PQCW_QBUF={q}", f"PQCW_DIAG={diag}"]
         if dgram:
             cmd.append(f"PQCW_RAW_DGRAM={dgram}")
-        if fwset.endswith("47") or fwset in ("H47o", "E47", "I1", "I2"):
+        if fwset.endswith("47") or fwset in ("H47o", "E47", "I1", "I2", "I1diag"):
             cmd.append("PQCW_FIX47=1")
         if fwset == "H47o":
             cmd.append("PQCW_FIX_FAILED=0")
@@ -432,6 +436,14 @@ def matrix(exp, seeds):
                                     dgram=I1_DGRAM[s])
                             j.update(fwsfx=f"_p47b{b}", burst=b)
                             jobs.append(j)
+    elif exp == "I1diag":
+        for seed in seeds:
+            for b in (0, 4):
+                for s in I1_DIAG_SYSTEMS:
+                    j = job("I1diag", f"burst{b}", s, "tsch", 3, 1.0, seed,
+                            dgram=I1_DGRAM[s], diag=1)
+                    j.update(fwsfx=f"_p47b{b}", burst=b)
+                    jobs.append(j)
     elif exp == "I2":
         for seed in seeds:
             if seed > I_SEEDS:
@@ -772,7 +784,7 @@ def seed_range(s):
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("action", choices=["build", "run", "parse"])
-    p.add_argument("exp", nargs="?", choices=["A", "B", "C", "pilot", "Ddiag", "D", "D2", "E", "Areg", "A1152", "G", "Gdiag", "H", "Hdiag", "H47", "Hdiag47", "H47o", "F47", "E47", "Gdiag_all", "I1", "I2",
+    p.add_argument("exp", nargs="?", choices=["A", "B", "C", "pilot", "Ddiag", "D", "D2", "E", "Areg", "A1152", "G", "Gdiag", "H", "Hdiag", "H47", "Hdiag47", "H47o", "F47", "E47", "Gdiag_all", "I1", "I2", "I1diag",
                                             "F", "Fdiag"])
     p.add_argument("--fwset", default="base", help="firmware set to build: base, D, D2, F, Fdiag, G or H")
     p.add_argument("--seeds", default="1-20")

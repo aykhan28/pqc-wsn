@@ -25,6 +25,9 @@ This document reports the Phase 4 evaluation of the unified PQC-WSN stack
   affected Experiment F and E TSCH results, the measured failure mechanism of Experiment G,
   and seed-bootstrap CIs for all pooled p95 latencies (Sections 14.6–14.11). Limitation
   L10 lists the earlier results the defect affects.
+- **Phase 4.7a, Section 15:** Orchestra burst mode (`TSCH_CONF_BURST_MAX_LEN` 0 / 4 / 8)
+  on chains (Experiment I1) and in the 20-node TSCH storm (I2), with a per-slotframe
+  count of burst timeslots that overlap scheduled Orchestra cells.
 - **Phase 4.6, Sections 12–13:** PQ-Frag DoS protection under an active adversary,
   congestion-aware admission control in the 20-node storm, and the refresh of Sections 2–5
   and Fig. 1–4 with the corrected 1152-byte baselines.
@@ -44,8 +47,8 @@ Phase 4.6 adds 560 Cooja simulations (A1152 320, G 160, H 80), all of which comp
 TSCH admission runs with a too-short storm phase were discarded and repeated
 (Section 13.1); they are not counted.
 
-Phase 4.7a adds 251 Cooja simulations (diagnosis 12, H47 40, worker benchmark 36, H47o
-40, F47 3, E47 80, Gdiag_all 40), all of which completed. Two validation runs of an interim fix variant (replaced by the upstream PR #3355 logic before
+Phase 4.7a adds 855 Cooja simulations (diagnosis 12, H47 40, worker benchmark 36, H47o
+40, F47 3, E47 80, Gdiag_all 40, I1 540, I1diag 4, I2 60), all of which completed. Two validation runs of an interim fix variant (replaced by the upstream PR #3355 logic before
 any result was used) were discarded and are not counted.
 
 All numbers are reproducible from the committed scripts and CSV files (Section 7).
@@ -169,6 +172,9 @@ whole network, as the sum over all nodes.
 | F47 (Phase 4.7a): Experiment F on TSCH, fixed, seed 1 identity check | 3 | 57 | 3 | 0 |
 | Gdiag_all (Phase 4.7a): Experiment G guarded attack, diagnosis replay, 20 seeds × 2 MACs | 40 | 120 | 40 | 0 |
 | Worker benchmark (Phase 4.7a): 12 runs × 1, 2, 4 workers | 36 | 252 | 36 | 0 |
+| I1 (Phase 4.7a): TSCH burst mode on chains, 3 systems × 3 burst lengths × 3 hop counts × 2 channels × 10 seeds | 540 | 540 | 540 | 0 |
+| I1diag (Phase 4.7a): burst-mode chain diagnosis, 2 systems × 2 burst lengths | 4 | 4 | 4 | 0 |
+| I2 (Phase 4.7a): TSCH burst mode in the 20-node storm, 2 systems × 3 burst lengths × 10 seeds | 60 | 1,140 | 60 | 0 |
 
 - "Failed" means the simulator run itself failed, not the handshake.
 - A run is OK when its test script terminates normally.
@@ -576,6 +582,10 @@ energy than (a) over all 12 cells. The #2 thresholds were defined for KEM-Auth (
 .venv/bin/python scripts/scan_orchestra_impact.py                 # L10 impact scan
 .venv/bin/python scripts/analyze_phase47a.py                      # H47 (Section 14.5)
 .venv/bin/python scripts/analyze_phase47a_iso.py h f e g p95      # Sections 14.3, 14.6-14.9
+.venv/bin/python scripts/run_experiments.py build --fwset I1      # also I2, I1diag (PQCW_BURST 0/4/8)
+.venv/bin/python scripts/run_experiments.py run I1 --seeds 1-10 --workers 2    # also I2
+.venv/bin/python scripts/run_experiments.py run I1diag --seeds 1 --workers 2
+.venv/bin/python scripts/analyze_phase47a_burst.py i1 i2 fig     # Section 15, Fig. 11
 ```
 
 Phase 4.6 firmware keeps its own names (`*_p46.cooja`, `*_mesh46.cooja`), so the Phase 4
@@ -616,6 +626,9 @@ directory (the regression runs used a separate `build/fw_v45`).
 | `experiments/results/phase4_7a/E47_*.csv`, `summary_E47_vs_E.csv` | Experiment E on TSCH at RX ≤ 0.75 with the fixed firmware (Section 14.8) |
 | `experiments/results/phase4_7a/G_guard_atk_mechanism.csv`, `summary_G_mechanism.csv` | Failure mechanism of the guarded PQ-Frag under attack (Section 14.3) |
 | `experiments/results/phase4_7a/p95_seed_ci_all.csv` | Pooled p95 latency with seed-bootstrap 95 % CI for all cells (Section 14.9) |
+| `experiments/results/phase4_7a/I1_*.csv`, `summary_I1.csv`, `summary_I1_tests.csv` | Burst mode on chains: handshakes, runs, per-cell statistics, 132 Holm tests (Section 15.2) |
+| `experiments/results/phase4_7a/I2_runs.csv`, `I2_nodes.csv`, `summary_I2.csv`, `summary_I2_tests.csv` | Burst mode in the 20-node storm (Section 15.4) |
+| `figures/fig11_tsch_burst_baseline` (`.png` at 300 dpi, `.pdf`) | Figure 11: burst-mode latency on chains, storm PDR and burst/Orchestra overlap |
 | `experiments/results/phase4_7a/orchestra_impact_runs.csv`, `orchestra_impact_summary.csv` | Impact scan of the Orchestra defect over all earlier TSCH runs (L10; `scripts/scan_orchestra_impact.py`) |
 
 All figures use a validated colour-blind-safe palette with redundant hatching or markers.
@@ -1745,3 +1758,210 @@ with 1, 2 and 4 workers (36 runs, all completed; host: 4 cores / 8 threads).
 | F47: Experiment F on TSCH, fixed, identity check | 3 | 57 | 3 |
 | E47: Experiment E on TSCH, RX 0.75 and 0.70, fixed | 80 | 80 | 80 |
 | Gdiag_all: Experiment G guarded attack, diagnosis replay | 40 | 120 | 40 |
+
+
+## 15. Phase 4.7a: Orchestra Burst Mode on TSCH (Experiment I)
+
+**Question.** Contiki-NG's TSCH can send a train of frames to one neighbour within one
+scheduled cell: with `TSCH_CONF_BURST_MAX_LEN` > 0 the sender sets the IEEE 802.15.4
+frame-pending bit when more frames for the same neighbour are queued, and both nodes then
+stay on the same channel in the next timeslot (ASN + 1), regardless of the schedule
+(`tsch-slot-operation.c`). Phase 4.7b plans temporary cells for the large PQC handshake
+messages. Experiment I measures how much of the expected gain burst mode already gives on
+the Orchestra schedule, and where it falls short.
+
+### 15.1 Setup
+
+- **Firmware.** Fixed firmware (`PQCW_FIX47=1`: Orchestra rule with PR #3355 and the
+  PQ-Frag `FAILED` handling) with `PQCW_BURST` ∈ {0, 4, 8} (`TSCH_CONF_BURST_MAX_LEN`;
+  0 = burst off, the Section 14 configuration). Firmware `*_p47b{0,4,8}.cooja` (chain)
+  and `*_mesh47b{0,4,8}.cooja` (mesh).
+- **Orchestra, unchanged for all runs.** Rules EB per time source (slotframe 397),
+  receiver-based unicast per neighbour, RPL non-storing with PR #3355 (slotframe 17,
+  `ORCHESTRA_CONF_UNICAST_SENDER_BASED` = 0) and default common (slotframe 31). Burst
+  mode does not change the schedule; it only adds the continuation timeslots.
+- **Collision counter.** `src/node/pqcw-burst-probe.c` wraps
+  `tsch_packet_set_frame_pending()` (sender: a burst continues) and
+  `tsch_packet_get_frame_pending()` (receiver: a burst continues) at link time
+  (`-Wl,--wrap`, `third_party/` unchanged). For every continuation timeslot it checks
+  whether the node has a scheduled link in that slot (ASN + 1) in the EB, unicast or
+  common slotframe, and counts the overlaps per slotframe (`PQCW_BST` lines). An overlap
+  means the burst slot replaces a scheduled cell of that node in that timeslot.
+- **I1, chain.** (a) `baseline_sig` (1152-byte datagrams, 24 buffers), (c)
+  `kem_auth_pqfrag` and (d) `full_adaptive` × BURST 0 / 4 / 8 × 1 / 3 / 5 hops ×
+  RX 1.00 / 0.85 × seeds 1–10: 540 runs, all completed. All other parameters as
+  Experiment A (TSCH): one handshake per run, no link-layer security, 900 s deadline.
+- **I2, 20-node storm.** (c) and (d) + admission × BURST 0 / 4 / 8 × seeds 1–10: 60 runs.
+  Same as Section 14.5 except the burst length and a recovery window of 600 s after the
+  storm phase (300 s in Section 14.5); the storm-phase limits (1320 s; 2220 s for
+  (d) + admission) are unchanged.
+- **Statistics.** Latency percentiles pool the successful handshakes over all seeds; the
+  95 % CI of the median and of the p95 comes from a bootstrap over seeds (in I1 one
+  handshake per seed). Tests: BURST 4 and BURST 8 vs. BURST 0 in each cell, Fisher's
+  exact test on HSR and Mann-Whitney U on latency, total energy and radio duty cycle, with
+  Holm over all 132 I1 tests (`summary_I1_tests.csv`); with 10 runs per cell the smallest
+  attainable p_Holm is 0.023.
+
+### 15.2 Chain results (I1)
+
+`I1_handshakes_burst.csv`, `summary_I1.csv`, `summary_I1_tests.csv`. Median latency in
+seconds [seed-bootstrap 95 % CI]; HSR 100 % unless stated.
+
+| Hops | RX | System | BURST 0 | BURST 4 | BURST 8 |
+|---:|---:|---|---|---|---|
+| 1 | 1.00 | (a) | 12.6 [12.5, 12.7] | 3.4 [3.3, 3.4] | 2.0 [1.9, 2.0] |
+| | | (c) | 8.1 [8.1, 8.2] | 2.4 [2.3, 2.4] | 1.3 [1.3, 1.4] |
+| | | (d) | 11.1 [11.0, 11.2] | 3.2 [3.2, 3.4] | 1.9 [1.8, 2.0] |
+| 1 | 0.85 | (a) | 23.2 [20.3, 26.1] | 11.9 [10.0, 14.9] | 11.1 [7.8, 13.5] |
+| | | (c) | 13.7 [12.6, 15.8] | 8.1 [6.6, 9.6] | 6.6 [5.6, 8.2] |
+| | | (d) | 19.6 [18.0, 24.6] | 11.1 [8.8, 15.9] | 9.6 [7.4, 14.2] |
+| 3 | 1.00 | (a) | 24.3 [24.2, 24.5] | **HSR 0 %** | **HSR 0 %** |
+| | | (c) | 9.5 [9.5, 9.6] | 25.8 [25.3, 26.1] | 22.8 [22.5, 22.9] |
+| | | (d) | 13.1 [13.0, 13.2] | 54.7 [46.7, 55.1] | 51.4 [50.4, 51.7] |
+| 3 | 0.85 | (a) | 45.4 [41.1, 53.5] | 50.3 [30.2, 68.6] | 50.2 [34.6, 63.3] |
+| | | (c) | 21.8 [19.5, 29.5] | 27.7 [22.0, 40.4] | 28.5 [26.1, 35.4] |
+| | | (d) | 32.2 [28.9, 39.1] | 45.9 [39.2, 53.9] | 45.8 [41.0, 59.5] |
+| 5 | 1.00 | (a) | 36.0 [36.0, 36.2] | **HSR 0 %** | **HSR 0 %** |
+| | | (c) | 15.1 [15.1, 15.6] | 52.1 [51.3, 52.8] | 45.8 [45.3, 46.1] |
+| | | (d) | 20.2 [20.2, 20.7] | 95.7 [95.0, 96.6] | 86.6 [85.7, 90.6] |
+| 5 | 0.85 | (a) | 99.2 [92.1, 108.3] | 96.7 [59.0, 367.1] | 96.3 [63.3, 157.3] |
+| | | (c) | 44.2 [39.1, 49.3] | 50.5 [45.4, 58.7] | 49.5 [40.0, 56.0] |
+| | | (d) | 60.6 [55.3, 66.1] | 91.3 [80.8, 93.5] | 82.0 [71.6, 92.9] |
+
+**One hop: burst mode gives most of the ideal gain.**
+- Lossless: the median latency falls by 71–73 % with BURST 4 and by 83–84 % with
+  BURST 8 for all three systems (p_Holm = 0.023, δ = −1.00 for all six tests). A lower
+  bound for any schedule is the transmission time of the frames at one frame per 10 ms
+  timeslot plus the measured cryptographic time (`lat_ideal_ms`, 0.5–0.9 s); BURST 4
+  obtains 76–79 % and BURST 8 89–91 % of the gap between BURST 0 and this bound
+  (`share_of_ideal_gain_pct`).
+- RX 0.85: the median falls by 41–52 % (42–54 % of the ideal gain). This is significant
+  for (a) and (d) (p_Holm 0.023–0.027) but not for (c) after the Holm correction
+  (p_Holm 0.072 with BURST 4, 0.057 with BURST 8).
+- Energy is unchanged (e.g. (c), lossless: 4.2 vs. 4.3 mJ); the radio duty cycle during
+  the handshake rises (e.g. 4.5 → 10.6 / 17.8 %) because the same radio-on time is spent
+  in a shorter handshake.
+
+**Three and five hops: burst mode makes the handshake slower, and breaks (a) on a
+lossless chain.**
+- Lossless, (c) and (d): the median latency rises by 139–373 % (e.g. (c) at 3 hops:
+  9.5 → 25.8 s with BURST 4; (d) at 5 hops: 20.2 → 95.7 s), significant in all eight
+  tests (p_Holm = 0.023, δ = 1.00). The median total energy rises by 26–54 % (e.g. (c)
+  at 3 hops 13.2 → 16.6 mJ), significant in all eight tests (p_Holm = 0.023).
+- Lossless, (a): HSR falls from 100 % to 0 % at 3 and 5 hops with both burst lengths
+  (40 of 40 runs, Fisher p_Holm = 0.0014); every handshake ends at the 900 s deadline.
+- RX 0.85: no latency change of (a) or (c) is significant (p_Holm = 1.00 in all eight
+  tests). (d) at 5 hops with BURST 4 is slower (60.6 → 91.3 s, p_Holm = 0.035); the other
+  three (d) cells are n.s. (p_Holm 0.09–0.88). Why the lossy chains are less affected was
+  not diagnosed.
+
+### 15.3 Why burst mode fails on multi-hop chains
+
+Four diagnosis runs (`logs/runs/I1diag`; (a) and (c), 3 hops, RX 1.00, seed 1, BURST 0
+and 4, with 6LoWPAN / RPL INFO logs and uIP counters) have handshake records identical to
+the corresponding I1 runs.
+
+- **Relay queue overflow.** With BURST 4 the first relay (node 2, next to the root)
+  drops outgoing datagrams because it has too few free queue buffers
+  (`output: dropping packet, not enough free bufs`): 16 drops in the (a) run (needed 12–14
+  buffers, free 10–11 of 24) and 15 in the (c) run (needed 3, free 1–2 of the stock 8).
+  Without burst mode there are no such drops (0 and 0).
+- **Cause: rate mismatch between the hops.** The root sends its message to node 2 in
+  bursts (216 continuation timeslots in the (a) run). Node 2 has to forward it one hop
+  further, but its own bursts are shorter (78 continuation timeslots), and 74 of the 222
+  continuation timeslots in which it receives from the root replace one of its scheduled
+  unicast cells. Fragments arrive faster than node 2 can forward them, so the next
+  datagram no longer fits into the free buffers. Without burst mode both hops carry one
+  frame per unicast cell, and the relay queue does not build up.
+- **(a) fails deterministically.** RAW transport retransmits the whole message. M2
+  consists of three IPv6 datagrams (1224, 1224 and 1012 bytes). In the (a) run node 2
+  receives all three in each of the 8 transmissions of M2 (16 × 1224 B, 8 × 1012 B), but
+  only one 1224-byte datagram per transmission reaches node 3 and the initiator (8 × 1224 B
+  each); the other two are the 16 buffer drops. Because the receiver keeps the blocks it
+  already has across retransmissions and still never completes M2, the same blocks are
+  lost in every transmission. The initiator never sends M3, and the handshake ends at the
+  deadline; all 40 lossless multi-hop (a) runs with burst mode end this way.
+- **(c) and (d) recover, but slowly.** PQ-Frag requests the missing block with a NACK
+  (3 NACKs and 3 rounds for M2 in the (c) run), so the handshake completes, at 25.3 s
+  instead of 9.5 s.
+- **Collisions with Orchestra cells.** Over all burst runs, 18–59 % of the receive-side
+  continuation timeslots fall on a scheduled cell of the receiving node; 85–99 % of these
+  overlaps are unicast cells, 7.6 % common-slotframe cells and 1.0 % EB cells. A burst
+  thus regularly takes the place of a cell that the schedule had assigned to another
+  neighbour or to broadcast traffic.
+
+### 15.4 20-node TSCH storm results (I2)
+
+`I2_runs.csv`, `I2_nodes.csv`, `summary_I2.csv`, `summary_I2_tests.csv`. Means over
+10 runs [95 % CI: Wilson for HSR, seed bootstrap otherwise]. Storm PDR is the background
+UDP PDR during the storm phase; recovery PDR covers the 600 s after the storm phase.
+Holm over the 24 I2 tests (BURST 4 and 8 vs. BURST 0; Fisher on HSR, Mann-Whitney U on
+the per-run metrics).
+
+| System | BURST | HSR | Storm PDR | Recovery PDR | Parent switches / node / 100 s | TSCH leaves (storm) | Energy / node (mJ) | Storm phase (s) |
+|---|---:|---|---|---|---:|---:|---|---:|
+| (c) | 0 | 51.6 [44.5, 58.6] | 39.8 [34.2, 46.3] | 80.6 [69.0, 90.1] | 2.58 | 28.4 | 56.6 [44.7, 69.0] | 1010 |
+| (c) | 4 | 87.9 [82.5, 91.8] | 77.5 [71.7, 82.4] | 99.7 [99.3, 100.0] | 0.89 | 3.5 | 64.8 [52.7, 77.0] | 721 |
+| (c) | 8 | 100.0 [98.0, 100.0] | 88.5 [85.5, 90.8] | 99.7 [99.2, 100.0] | 0.42 | 0.6 | 46.3 [38.7, 55.0] | 595 |
+| (d) + adm. | 0 | 51.1 [44.0, 58.1] | 57.2 [53.2, 61.1] | 91.1 [85.4, 96.2] | 1.93 | 35.6 | 80.7 [66.2, 94.6] | 1900 |
+| (d) + adm. | 4 | 92.1 [87.4, 95.2] | 88.3 [85.9, 90.9] | 99.8 [99.6, 99.9] | 0.57 | 2.2 | 73.7 [63.0, 84.3] | 1075 |
+| (d) + adm. | 8 | 93.7 [89.3, 96.4] | 93.0 [91.1, 94.6] | 100.0 [99.9, 100.0] | 0.28 | 0.9 | 54.8 [46.4, 64.2] | 925 |
+
+- **Consistency with Section 14.** The BURST 0 cells reproduce the H47 (both fixes) arm:
+  HSR 51.6 / 51.1 % and storm PDR 39.8 / 57.2 %. The recovery PDR differs from the
+  Section 14 cool-down PDR (70.4 / 87.6 %) because the window is 600 s instead of 300 s.
+- **Significant (p_Holm ≤ 0.017).** For both systems and both burst lengths: HSR,
+  storm PDR, parent-switch rate and TSCH leaves during the storm (p_Holm 0.0013–0.017,
+  |δ| 0.79–1.00). The recovery PDR of (c) rises from 80.6 % to 99.7 % (p_Holm = 0.0035).
+- **Not significant after Holm.** The recovery PDR of (d) + admission (91.1 → 99.8 /
+  100.0 %, p_Holm 0.19 / 0.055) and the energy per node for all four comparisons
+  (p_Holm 0.13–0.77).
+- **Latency.** The pooled latency of the successful handshakes is not reduced in the same
+  way and was not tested: median (c) 304 → 281 / 196 s, (d) + admission 112 → 163 /
+  181 s; p95 778 → 737 / 612 s and 716 → 707 / 709 s, with overlapping seed-bootstrap CIs.
+  With burst mode 36–48 percentage points more handshakes complete, so the latency
+  populations differ.
+- **Collisions.** During the storm phase 41–45 % of the receive-side continuation
+  timeslots fall on a scheduled cell of the receiving node: 39–43 % of all such
+  timeslots on a unicast cell, 3.1–3.3 % on a common cell and 0.4 % on an EB cell (one
+  timeslot can coincide with cells of several slotframes). On the transmit side 45–49 %
+  of the continuation timeslots overlap a scheduled cell of the sender.
+- **Mechanism.** The I2 runs had no 6LoWPAN / queue-buffer instrumentation. The
+  improvement coincides with a shorter storm phase and with the near-disappearance of
+  TSCH leaves and parent switches, but why burst mode helps in the mesh while it hurts
+  on the lossless multi-hop chain was not diagnosed.
+
+### 15.5 How much of the expected temporary-cell gain does burst mode already give?
+
+- **One hop: most of it.** BURST 8 removes 89–91 % of the latency gap to the
+  one-frame-per-timeslot bound on a lossless link, and BURST 4 / 8 remove 42–54 % at
+  RX 0.85, without extra energy. A temporary
+  cell scheme can add at most the remaining 9–11 % (lossless) on one hop.
+- **Multi-hop chain: none; it is worse than no burst.** On a lossless chain burst mode
+  raises the latency by 139–373 % and energy by 26–54 % for (c) and (d) and prevents
+  every (a) handshake (HSR 0 %). The cause is that each hop bursts independently: the
+  relay receives faster than it can forward (216 vs. 78 continuation timeslots) and
+  overflows its queue buffers. On RX 0.85 no significant change remains, except a slower
+  (d) at 5 hops with BURST 4.
+- **20-node storm: a large network-level gain, but not a latency gain.** BURST 8 raises
+  HSR from about 51 % to 94–100 % and the storm PDR by 36–49 percentage points and almost
+  removes TSCH leaves, but the handshake latency of the successful handshakes is not
+  reduced, and 41–45 % of the burst timeslots replace a scheduled Orchestra cell.
+- **Implications for Phase 4.7b.** (1) BURST 8 (not BURST 0) is the baseline a
+  temporary-cell scheme has to beat in the mesh storm. (2) A temporary-cell scheme has to
+  reserve cells hop by hop along the whole path, with the relay's forwarding capacity
+  matched to its receive rate; otherwise it repeats the multi-hop failure of burst mode.
+  (3) It should not take over other neighbours' unicast cells, which burst mode does in
+  39–43 % of its continuation timeslots in the storm.
+
+### 15.6 Phase 4.7a run inventory (Step 3)
+
+| Set | Runs | Handshakes | Completed |
+|---|---:|---:|---:|
+| I1: chain, 3 systems × BURST 0 / 4 / 8 × 1 / 3 / 5 hops × RX 1.00 / 0.85 × 10 seeds | 540 | 540 | 540 |
+| I1diag: chain diagnosis, (a) and (c), 3 hops, RX 1.00, BURST 0 / 4, seed 1 | 4 | 4 | 4 |
+| I2: 20-node TSCH storm, 2 systems × BURST 0 / 4 / 8 × 10 seeds | 60 | 1,140 | 60 |
+
+I1 took 33 min of wall time with 2 workers. I2 was stopped once after 6 runs and
+resumed (the runner skips completed runs; the two interrupted runs were deleted and
+re-run from the start); the resumed part took 3.5 h.
