@@ -14,7 +14,9 @@
  *   (installs = freed + live); after a leave no record and no cell remain;
  * - Section 2.6.7: release on the last block, early idle release after
  *   K x the measured inter-datagram interval, the end hook, and the rotating
- *   Tx offsets (candidates, per-slotframe subset, exclusions kept).
+ *   Tx offsets (candidates, per-slotframe subset, exclusions kept);
+ * - Section 2.6.8: hop confirmation counts only the record's own frames
+ *   (generation), NOACK end of a hop.
  */
 #include <stdio.h>
 #include <string.h>
@@ -103,22 +105,22 @@ static void test_lifecycle(void) {
   eph_frame_queued(r, now, 1, 0);
   CHECK_EQ(r->fpd, 2, "frames per datagram");
   CHECK(!eph_bind(&t, now, k, 3), "not bound before confirmation");
-  eph_frame_done(&t, now + 100, k, 3, 1, 0);
-  eph_frame_done(&t, now + 200, k, 3, 1, 0);
+  eph_frame_done(&t, now + 100, k, 3, 1, 0, r->gen);
+  eph_frame_done(&t, now + 200, k, 3, 1, 0, r->gen);
   CHECK(!r->confirmed, "2 frames < 2*fpd-1");
-  eph_frame_done(&t, now + 300, k, 3, 0, 0);
+  eph_frame_done(&t, now + 300, k, 3, 0, 0, r->gen);
   CHECK_EQ(r->ok_run, 0, "failure resets run");
   for(int i = 0; i < 3; i++) {
-    eph_frame_done(&t, now + 400 + (uint32_t)i, k, 3, 1, 0);
+    eph_frame_done(&t, now + 400 + (uint32_t)i, k, 3, 1, 0, r->gen);
   }
   CHECK(r->confirmed, "confirmed after 3 consecutive ACKs");
   CHECK(!eph_bind(&t, now + 403, k, 3), "guard after confirmation");
   CHECK(eph_bind(&t, now + 402 + EPH_GUARD_MS, k, 3), "bound after guard");
   CHECK(!eph_bind(&t, now + 402 + EPH_GUARD_MS, k, 4), "not bound to another next hop");
   CHECK(eph_tx_rec(&t, k) == r, "pacing record");
-  eph_frame_done(&t, now + 1000, k, 3, 0, 0);
+  eph_frame_done(&t, now + 1000, k, 3, 0, 0, r->gen);
   CHECK(r->confirmed, "Orchestra frame loss keeps confirmation");
-  eph_frame_done(&t, now + 1001, k, 3, 0, 1);
+  eph_frame_done(&t, now + 1001, k, 3, 0, 1, r->gen);
   CHECK(!r->confirmed, "ephemeral frame loss unconfirms");
   CHECK_EQ(t.st.unconfirms, 1, "unconfirm counted");
 
@@ -340,7 +342,10 @@ static void test_fuzz(void) {
       if(in_eph) {
         fq[next]--;
       }
-      eph_frame_done(&ft, now, k, next, ok, in_eph);
+      {
+        const eph_rec_t *cr = eph_tx_rec(&ft, k);
+        eph_frame_done(&ft, now, k, next, ok, in_eph, cr != NULL ? cr->gen : 0);
+      }
     } else if(ev < 72) {
       what = "rx";
       (void)eph_rx_seen(&ft, now, rk[xs32(&seed) & 1u], 8, (uint8_t)(xs32(&seed) % 8));
@@ -543,7 +548,7 @@ static void test_early(void) {
       eph_frame_queued(r, now + 300u * d, d, d == 5);
     }
     for(int f = 0; f < 3 && d < 3; f++) {
-      eph_frame_done(&t, now + 300u * d + 10u, k, 3, 1, 0);
+      eph_frame_done(&t, now + 300u * d + 10u, k, 3, 1, 0, r->gen);
     }
   }
   CHECK(r->confirmed && r->dg_conf == 2, "confirmed in datagram 2 (2F-1 = 5 frames)");
@@ -565,6 +570,49 @@ static void test_early(void) {
   eph_leave(&t, now);
   CHECK(conserved(&t), "conserved");
   eph_set_end_hook(NULL);
+}
+
+static void test_gen(void) {
+  eph_table_t t;
+  eph_rec_t *r1, *r2;
+  uint32_t now = 100;
+  eph_key_t k = K(5, 0x0404, 1);
+  uint16_t g1;
+  eph_init(&t);
+  memset(q_val, 0, sizeof(q_val));
+  r1 = eph_tx_seen(&t, now, k, 8, 3);
+  eph_set_mask(&t, r1, eph_tx_cand(5, 3, 0));
+  for(int f = 0; f < 4; f++) {
+    eph_frame_queued(r1, now, 1, 0);
+  }
+  g1 = r1->gen;
+  CHECK(g1 != 0, "generation set");
+  eph_end(&t, now + 10, k, EPH_REL_FAILED); /* round ends, frames still queued */
+  q_val[3] = 0;
+  eph_tick(&t, now + 20, queued_cb, flush_cb);
+  r2 = eph_tx_seen(&t, now + 30, k, 8, 3);
+  CHECK(r2 != NULL && r2->gen != g1, "new record, new generation");
+  eph_set_mask(&t, r2, eph_tx_mask_to(&t, 3) ? eph_tx_mask_to(&t, 3) : eph_tx_cand(5, 3, 0));
+  for(int f = 0; f < 4; f++) {
+    eph_frame_queued(r2, now + 30, 0x101, 0);
+  }
+  /* outcomes of the earlier record's frames arrive now: ignored */
+  for(int f = 0; f < 10; f++) {
+    eph_frame_done(&t, now + 40, k, 3, 1, 0, g1);
+  }
+  CHECK(!r2->confirmed && r2->ok_run == 0, "earlier frames do not confirm");
+  for(int f = 0; f < 7; f++) {
+    eph_frame_done(&t, now + 50, k, 3, 1, 0, r2->gen);
+  }
+  CHECK(r2->confirmed, "own frames confirm (2F-1 = 7)");
+  eph_frame_done(&t, now + 60, k, 3, 0, 1, g1);
+  CHECK(r2->confirmed, "earlier frame loss does not unconfirm");
+  /* NOACK end */
+  eph_noack_end(&t, now + 70, 3);
+  CHECK(r2->state == EPH_ST_DRAINING && t.st.released[EPH_REL_NOACK] == 1, "noack end drains");
+  CHECK(!eph_bind(&t, now + 70 + EPH_GUARD_MS, k, 3), "no binding after noack end");
+  eph_leave(&t, now + 80);
+  CHECK(conserved(&t), "conserved");
 }
 
 static void test_rotation(void) {
@@ -613,6 +661,7 @@ int main(void) {
   test_pace();
   test_lifecycle();
   test_early();
+  test_gen();
   test_rotation();
   test_fuzz();
   test_meta();

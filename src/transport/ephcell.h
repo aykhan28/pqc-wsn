@@ -84,6 +84,7 @@ enum {
   EPH_REL_NEWER, EPH_REL_FAILED,
   EPH_REL_LAST,  /* last block of the message queued (TX) / received (RX) */
   EPH_REL_PIDLE, /* idle for K x the measured inter-datagram interval */
+  EPH_REL_NOACK, /* TX: 2 consecutive NOACKs in ephemeral cells (Section 2.6.8) */
   EPH_REL_CAUSES
 };
 
@@ -117,6 +118,7 @@ typedef struct {
   uint16_t n_dg;           /* datagrams queued (TX) / received (RX) */
   uint16_t dg_conf;        /* TX: datagram number at confirmation, 0 = never */
   uint16_t n_bound;        /* TX: frames bound to the ephemeral slotframe (glue) */
+  uint16_t gen;            /* TX: record generation, != 0 (Section 2.6.8) */
 } eph_rec_t;
 
 typedef struct {
@@ -132,6 +134,7 @@ typedef struct {
 typedef struct {
   eph_rec_t rec[EPH_N_RES];
   eph_stats_t st;
+  uint16_t gen_next;
 } eph_table_t;
 
 void eph_init(eph_table_t *t);
@@ -165,10 +168,16 @@ uint32_t eph_idle_ms(const eph_rec_t *r);
    PQ-Frag ACK seen (received or forwarded; k.src = DATA source), and for the
    endpoint events of the PQ-Frag metadata interface. */
 void eph_end(eph_table_t *t, uint32_t now, eph_key_t k, uint8_t cause);
-/* Final MAC outcome of a frame of transfer k to `next`; in_eph: the frame was
-   bound to the ephemeral slotframe. */
+/* Final MAC outcome of a frame of transfer k to `next`, queued while the TX
+   record of generation `gen` was ACTIVE (r->gen at queue time); in_eph: the
+   frame was bound to the ephemeral slotframe. Only outcomes of the record's
+   own frames count (a frame of an earlier record of the same transfer, e.g.
+   of the previous round, is ignored). */
 void eph_frame_done(eph_table_t *t, uint32_t now, eph_key_t k, uint16_t next, int ok,
-                    int in_eph);
+                    int in_eph, uint16_t gen);
+/* Two consecutive NOACKs in ephemeral cells to `next`: every ACTIVE TX record
+   to `next` ends (EPH_REL_NOACK, draining). */
+void eph_noack_end(eph_table_t *t, uint32_t now, uint16_t next);
 /* Path change: every ACTIVE TX record to `next` drains (EPH_REL_PATH);
    next == EPH_NONE: all TX records. */
 void eph_path_change(eph_table_t *t, uint32_t now, uint16_t next);

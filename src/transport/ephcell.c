@@ -227,6 +227,10 @@ eph_rec_t *eph_tx_seen(eph_table_t *t, uint32_t now, eph_key_t k, uint8_t block_
   }
   r->state = EPH_ST_ACTIVE;
   r->role = EPH_ROLE_TX;
+  if(++t->gen_next == 0) {
+    t->gen_next = 1;
+  }
+  r->gen = t->gen_next;
   r->key = k;
   r->next = next;
   r->t_start = r->t_last = now;
@@ -306,11 +310,11 @@ void eph_end(eph_table_t *t, uint32_t now, eph_key_t k, uint8_t cause) {
 }
 
 void eph_frame_done(eph_table_t *t, uint32_t now, eph_key_t k, uint16_t next, int ok,
-                    int in_eph) {
+                    int in_eph, uint16_t gen) {
   for(unsigned i = 0; i < EPH_N_RES; i++) {
     eph_rec_t *r = &t->rec[i];
     if(r->state != EPH_ST_ACTIVE || r->role != EPH_ROLE_TX || r->next != next ||
-       !key_eq(r->key, k)) {
+       !key_eq(r->key, k) || r->gen != gen) {
       continue;
     }
     if(ok) {
@@ -331,6 +335,15 @@ void eph_frame_done(eph_table_t *t, uint32_t now, eph_key_t k, uint16_t next, in
         r->confirmed = 0;
         t->st.unconfirms++;
       }
+    }
+  }
+}
+
+void eph_noack_end(eph_table_t *t, uint32_t now, uint16_t next) {
+  for(unsigned i = 0; i < EPH_N_RES; i++) {
+    eph_rec_t *r = &t->rec[i];
+    if(r->state == EPH_ST_ACTIVE && r->role == EPH_ROLE_TX && r->next == next) {
+      rec_end(t, now, r, EPH_REL_NOACK);
     }
   }
 }

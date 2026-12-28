@@ -805,6 +805,52 @@ them recur in the next slotframe for the same pair (`repeat_next_sf`).
   datagrams); hop transfers refused by a full table and never given a record (kept on
   Orchestra); and the shares of opportunities lost per Orchestra slotframe.
 
+#### 2.6.8 Stage 1 revision 2: link-stats isolation, NOACK exit, own-frame confirmation, neighbour Rx exclusion
+
+Smoke-tested as experiment J2 (the 30 runs of J1, plus seeds 2 and 3 of the failed J1
+configuration and the storm with the neighbour Rx exclusion; firmware suffix `_j2`).
+
+**Measured trigger (J1, chain 5 hops, RX 0.85, (c), seed 1).** Re-run with the J1
+firmware and a link-stats trace (`PQCW_LSTLOG=1`, experiment `J1lst`; every unicast
+attempt identical to J1): the ETX of node 5 towards its parent 4 was 1.49 (191/128)
+before two frames bound to the ephemeral slotframe failed (8 transmissions each, all in
+ephemeral cells, after node 4 had released its Rx cells): ETX 191 → 427 → 640. With 640
+above MRHOF's maximum link metric (512) node 5 switched its parent to its child 6 at
+the same instant (432.977 s), which started the RPL / time-source loop of that run.
+
+**1. Link-stats isolation.** The link-stats wrapper (`pqcw-telemetry.c`) calls
+`pqcw_eph_ls_filter()`: a frame bound to the ephemeral slotframe (handle 3 in its
+packet attributes) made all its attempts in ephemeral cells, so a failed one is not
+reported to link-stats and a successful one is reported as one acknowledged
+transmission. Frames in Orchestra cells are reported unchanged. Counters
+`ls_eph_ok`, `ls_eph_skip`, `ls_eph_noack_tx` (ephemeral NOACKs not reported).
+
+**2. NOACK exit.** Two consecutive NOACKs in ephemeral cells towards a next hop stop
+ephemeral transmission to it at once (its ephemeral Tx cells serve no frame); at the
+next 250 ms tick every ACTIVE TX record to it ends (cause `NOACK`, draining) and its
+queued ephemeral-bound frames are re-bound to the Orchestra cells Orchestra had chosen
+for them (kept in the frame tag; queue attributes updated under the TSCH lock). A later
+datagram creates a new record, which needs a new hop confirmation before it binds.
+Counters `noack_stops`, `rebind`, `rebind_wait` (TSCH lock not obtained), release cause
+`rel_noack`.
+
+**3. Own-frame confirmation.** Every TX record gets a generation number; the frame tag
+stores the generation of the record under which the frame was queued, and the hop
+confirmation (2F − 1 consecutive acknowledged frames) and the unconfirmation count only
+the record's own frames. Outcomes of frames queued under an earlier record of the same
+transfer (previous round) are ignored.
+
+**4. Neighbour Rx exclusion (`PQCW_EPH_NBR_EXCL`, default 0).** With 1, the sender also
+excludes h(n), the Orchestra unicast Rx offset, of every IPv6 neighbour n from its Tx
+candidates (in addition to the exclusions of Section 2.6.7). Counter `nbr_excl`
+(candidates removed by this rule); records with fewer than 4 candidates are counted in
+`cells_short`.
+In the J2 storm runs the rule removed no candidate (`nbr_excl` = 0 on every node) and the
+runs with 0 and 1 produced identical logs (apart from pointer values): the
+`unicast_per_neighbor_rpl_ns_pr3355` rule installs a shared Tx link at h(n) for every
+neighbour it is notified of (`neighbor_updated`), and `orchestra_uc_mask()` already
+excludes every offset of Orchestra's unicast slotframe.
+
 ## 3. Pillar 3 — Downgrade-Resistant Adaptive PQC Controller
 
 ### 3.1 Inputs (sampled every window `W`, default 60 s)

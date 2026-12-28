@@ -98,7 +98,8 @@ ifeq ($(PQCW_MAC),tsch)
   # transmission attempt (neighbour interference metric, any build).
   PQCW_EPH ?= 0
   PQCW_UALOG ?= 0
-  CFLAGS += -DPQCW_EPH=$(PQCW_EPH) -DPQCW_UALOG=$(PQCW_UALOG)
+  PQCW_LSTLOG ?= 0
+  CFLAGS += -DPQCW_EPH=$(PQCW_EPH) -DPQCW_UALOG=$(PQCW_UALOG) -DPQCW_LSTLOG=$(PQCW_LSTLOG)
   ifneq ($(PQCW_EPH),0)
     ifneq ($(PQCW_FIX47),1)
       $(error PQCW_EPH=1 needs PQCW_FIX47=1)
@@ -112,6 +113,9 @@ ifeq ($(PQCW_MAC),tsch)
     PROJECT_SOURCEFILES += pqcw-eph.c
     LDFLAGS += -Wl,--wrap,tcpip_input -Wl,--wrap,tsch_schedule_get_next_active_link
     LDFLAGS += -Wl,--wrap,tsch_queue_get_unicast_packet_for_any
+    ifneq ($(PQCW_EPH_NBR_EXCL),)
+      CFLAGS += -DPQCW_EPH_NBR_EXCL=$(PQCW_EPH_NBR_EXCL)
+    endif
     ifneq ($(PQCW_EPH_EB_GUARD),)
       CFLAGS += -DPQCW_EPH_EB_GUARD=$(PQCW_EPH_EB_GUARD)
     endif

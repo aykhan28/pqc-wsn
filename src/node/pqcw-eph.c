@@ -28,6 +28,13 @@
  *   on the last block or after K x the measured inter-datagram interval;
  *   per-record end lines (PQCW_EPR), table-full refusals (PQCW_EPF) and Tx
  *   opportunity counters for the storm diagnosis.
+ * - Section 2.6.8: NOACKs in ephemeral cells are not counted in link-stats
+ *   (pqcw_eph_ls_filter(), called by the link-stats wrapper of
+ *   pqcw-telemetry.c); 2 consecutive ephemeral NOACKs to a next hop end its
+ *   TX records (EPH_REL_NOACK) and re-bind its queued ephemeral-bound frames
+ *   to their Orchestra cells; hop confirmation counts only the frames of the
+ *   record itself (record generation in the frame tag); PQCW_EPH_NBR_EXCL=1
+ *   also excludes the Orchestra unicast Rx offsets of all IPv6 neighbours.
  * - A 250 ms ctimer runs eph_tick() (timeouts, draining), detects parent
  *   switches, neighbour removal and TSCH leave, and keeps the installed cells
  *   equal to the cells implied by the live records (plus the Tx cells of a
@@ -48,6 +55,8 @@
 #include "net/mac/tsch/tsch.h"
 #include "net/mac/tsch/tsch-queue.h"
 #include "net/mac/tsch/tsch-schedule.h"
+#include "net/mac/tsch/tsch-slot-operation.h"
+#include "net/queuebuf.h"
 #include "orchestra.h"
 #include "net/routing/rpl-lite/rpl.h"
 #include "transport/ephcell.h"
@@ -58,6 +67,10 @@
 #ifndef PQCW_EPH_EB_GUARD
 #define PQCW_EPH_EB_GUARD 1
 #endif
+#ifndef PQCW_EPH_NBR_EXCL
+#define PQCW_EPH_NBR_EXCL 0
+#endif
+#define EPH_NOACK_STOP 2u /* consecutive ephemeral NOACKs that end a hop */
 #define EPH_HANDLE 3u
 #define EPH_PORT 61617u
 #define EPH_TAGS 48u     /* > TSCH packet pool of the builds */
@@ -92,20 +105,30 @@ struct nbr_ent {
   uint32_t cw_sfn[EPH_CW];
   uint8_t cw_sch[EPH_CW], cw_lost[EPH_CW];
   uint32_t cw_conf;            /* t_conf the window belongs to */
+  uint8_t noack_run;           /* consecutive NOACKs in ephemeral cells */
+  uint8_t noack_stop;          /* hop ended by NOACKs, pending at the next tick */
 };
 static struct nbr_ent nbr[EPH_NBR];
 
+/* Orchestra's binding of a frame, kept to re-bind it (Section 2.6.8). */
+struct orch_bind {
+  uint16_t sf, ts, co;
+};
 static struct {
   const struct tsch_packet *p;
   eph_key_t key;
   uint16_t next;
   uint8_t in_eph;
+  uint16_t gen;
+  struct orch_bind ob;
 } tag[EPH_TAGS];
 static struct {
   uint8_t valid;
   eph_key_t key;
   uint16_t next;
   uint8_t in_eph;
+  uint16_t gen;
+  struct orch_bind ob;
 } pend;
 
 /* Own transfer reported by the PQ-Frag metadata interface. */
@@ -133,6 +156,10 @@ struct pqcw_eph_cnt {
      cells as scheduled; _f: with an ephemeral-bound frame queued to its next
      hop. lost_f[h]: of those, executed as a link of handle h instead. */
   uint32_t opp, opp_f, lost_f[3], guard_f, rot_idle;
+  /* Section 2.6.8 */
+  uint32_t ls_eph_ok, ls_eph_skip, ls_eph_noack_tx; /* link-stats filter */
+  uint32_t noack_stops, rebind, rebind_wait;
+  uint32_t nbr_excl_cells;                          /* offsets excluded as neighbours' Rx */
 } pqcw_eph_cnt;
 
 /* ASN of the timeslot being scheduled (link selection wrapper), else the
@@ -202,6 +229,18 @@ static eph_mask_t orchestra_uc_mask(void) {
       if(l->timeslot < EPH_L) {
         m |= (eph_mask_t)1u << l->timeslot;
       }
+    }
+  }
+  return m;
+}
+
+/* Orchestra unicast Rx offsets h(n) of all IPv6 neighbours. */
+static eph_mask_t nbr_rx_mask(void) {
+  eph_mask_t m = 0;
+  for(uip_ds6_nbr_t *nb = uip_ds6_nbr_head(); nb != NULL; nb = uip_ds6_nbr_next(nb)) {
+    const uip_lladdr_t *ll = uip_ds6_nbr_get_ll(nb);
+    if(ll != NULL) {
+      m |= (eph_mask_t)1u << eph_h(((const uint8_t *)ll)[LINKADDR_SIZE - 1]);
     }
   }
   return m;
@@ -418,9 +457,15 @@ pqcw_eph_packet_ready(void)
       eph_mask_t m = eph_tx_mask_to(&tab, next);
       if(m == 0) {
         uint16_t cn[EPH_L];
-        eph_mask_t rx;
+        eph_mask_t rx, ex;
         (void)eph_cells_wanted(&tab, self_id, cn, &rx);
-        m = eph_tx_cand(self_id, next, orchestra_uc_mask() | rx | eph_tx_mask_others(&tab, next));
+        ex = orchestra_uc_mask() | rx | eph_tx_mask_others(&tab, next);
+        if(PQCW_EPH_NBR_EXCL) {
+          eph_mask_t nm = nbr_rx_mask();
+          pqcw_eph_cnt.nbr_excl_cells += eph_popcount(eph_tx_cand(self_id, next, ex) & nm);
+          ex |= nm;
+        }
+        m = eph_tx_cand(self_id, next, ex);
       }
       eph_set_mask(&tab, rec, m);
       if(m != 0) {
@@ -433,7 +478,11 @@ pqcw_eph_packet_ready(void)
     pend.key = k;
     pend.next = next;
     pend.in_eph = 0;
-    if(eph_bind(&tab, now_ms(), k, next) && inst_tx_to(next) != 0) {
+    pend.gen = rec->gen;
+    pend.ob.sf = packetbuf_attr(PACKETBUF_ATTR_TSCH_SLOTFRAME);
+    pend.ob.ts = packetbuf_attr(PACKETBUF_ATTR_TSCH_TIMESLOT);
+    pend.ob.co = packetbuf_attr(PACKETBUF_ATTR_TSCH_CHANNEL_OFFSET);
+    if(!e->noack_stop && eph_bind(&tab, now_ms(), k, next) && inst_tx_to(next) != 0) {
       packetbuf_set_attr(PACKETBUF_ATTR_TSCH_SLOTFRAME, EPH_HANDLE);
       packetbuf_set_attr(PACKETBUF_ATTR_TSCH_TIMESLOT, 0xffff);
       packetbuf_set_attr(PACKETBUF_ATTR_TSCH_CHANNEL_OFFSET, 0xffff);
@@ -486,6 +535,8 @@ pqcw_eph_on_add(const struct tsch_packet *p)
       tag[i].key = pend.key;
       tag[i].next = pend.next;
       tag[i].in_eph = pend.in_eph;
+      tag[i].gen = pend.gen;
+      tag[i].ob = pend.ob;
       break;
     }
   }
@@ -496,12 +547,72 @@ pqcw_eph_on_add(const struct tsch_packet *p)
 void
 pqcw_eph_on_sent(const struct tsch_packet *p, const struct tsch_link *link, uint8_t status)
 {
-  (void)p;
   if(link != NULL && link->slotframe_handle == EPH_HANDLE) {
     pqcw_eph_cnt.att++;
     pqcw_eph_cnt.att_ok += status == MAC_TX_OK;
     pqcw_eph_cnt.att_noack += status == MAC_TX_NOACK;
+    for(unsigned i = 0; p != NULL && i < EPH_TAGS; i++) {
+      struct nbr_ent *e;
+      if(tag[i].p != p) {
+        continue;
+      }
+      if((e = nbr_get(tag[i].next, NULL)) != NULL) {
+        if(status == MAC_TX_NOACK) {
+          if(e->noack_run < 0xff && ++e->noack_run >= EPH_NOACK_STOP && !e->noack_stop) {
+            e->noack_stop = 1; /* no further ephemeral attempt to it (for_any) */
+            pqcw_eph_cnt.noack_stops++;
+          }
+        } else if(status == MAC_TX_OK) {
+          e->noack_run = 0;
+        }
+      }
+      break;
+    }
   }
+}
+
+/* Link-stats filter (Section 2.6.8), called with the frame in packetbuf
+   (tsch_tx_process_pending): a frame bound to the ephemeral slotframe made
+   all its attempts in ephemeral cells, so its NOACKs are not counted; a
+   successful one counts as one acknowledged transmission. Returns 0 if
+   link-stats must not be updated. */
+int
+pqcw_eph_ls_filter(int status, int *numtx)
+{
+  if(packetbuf_attr(PACKETBUF_ATTR_TSCH_SLOTFRAME) != EPH_HANDLE) {
+    return 1;
+  }
+  if(status == MAC_TX_OK) {
+    pqcw_eph_cnt.ls_eph_ok++;
+    pqcw_eph_cnt.ls_eph_noack_tx += *numtx > 1 ? (uint32_t)(*numtx - 1) : 0u;
+    *numtx = 1;
+    return 1;
+  }
+  pqcw_eph_cnt.ls_eph_skip++;
+  pqcw_eph_cnt.ls_eph_noack_tx += *numtx > 0 ? (uint32_t)*numtx : 0u;
+  return 0;
+}
+
+/* Re-bind the queued ephemeral-bound frames to `next` to their Orchestra
+   cells (under the TSCH lock). Returns 0 if TSCH could not be locked. */
+static int rebind_to_orchestra(uint16_t next) {
+  if(!tsch_get_lock()) {
+    return 0;
+  }
+  for(unsigned i = 0; i < EPH_TAGS; i++) {
+    if(tag[i].p != NULL && tag[i].in_eph && tag[i].next == next) {
+      struct queuebuf *qb = tag[i].p->qb;
+      queuebuf_to_packetbuf(qb);
+      packetbuf_set_attr(PACKETBUF_ATTR_TSCH_SLOTFRAME, tag[i].ob.sf);
+      packetbuf_set_attr(PACKETBUF_ATTR_TSCH_TIMESLOT, tag[i].ob.ts);
+      packetbuf_set_attr(PACKETBUF_ATTR_TSCH_CHANNEL_OFFSET, tag[i].ob.co);
+      queuebuf_update_attr_from_packetbuf(qb);
+      tag[i].in_eph = 0;
+      pqcw_eph_cnt.rebind++;
+    }
+  }
+  tsch_release_lock();
+  return 1;
 }
 
 void
@@ -510,7 +621,7 @@ pqcw_eph_on_free(const struct tsch_packet *p)
   for(unsigned i = 0; p != NULL && i < EPH_TAGS; i++) {
     if(tag[i].p == p) {
       eph_frame_done(&tab, now_ms(), tag[i].key, tag[i].next, p->ret == MAC_TX_OK,
-                     tag[i].in_eph);
+                     tag[i].in_eph, tag[i].gen);
       tag[i].p = NULL;
       break;
     }
@@ -566,7 +677,8 @@ __wrap_tsch_queue_get_unicast_packet_for_any(struct tsch_neighbor **n, struct ts
     struct tsch_packet *p;
     if(nx == EPH_NONE || nx == CELL_RX || !rot_active(link->timeslot,
                                                         eval_set ? &eval_asn : &tsch_current_asn) ||
-       (e = nbr_get(nx, NULL)) == NULL || (tn = tsch_queue_get_nbr(&e->addr)) == NULL) {
+       (e = nbr_get(nx, NULL)) == NULL || e->noack_stop ||
+       (tn = tsch_queue_get_nbr(&e->addr)) == NULL) {
       return NULL; /* not this neighbour's cell, or not used in this slotframe */
     }
     p = tsch_queue_get_packet_for_nbr(tn, link);
@@ -817,6 +929,17 @@ static void tick(void *ptr) {
       }
     }
   }
+  for(unsigned i = 0; i < EPH_NBR; i++) {
+    if(nbr[i].id != 0 && nbr[i].noack_stop) {
+      eph_noack_end(&tab, now, nbr[i].id);
+      if(rebind_to_orchestra(nbr[i].id)) {
+        nbr[i].noack_stop = 0;
+        nbr[i].noack_run = 0;
+      } else {
+        pqcw_eph_cnt.rebind_wait++;
+      }
+    }
+  }
   eph_tick(&tab, now, queued_eph, flush_cb);
   /* orphaned ephemeral-bound frames (no record, e.g. a flush refused while
      TSCH was locked): flush again */
@@ -862,7 +985,7 @@ pqcw_eph_print(const char *tag_s)
   printf("PQCW_EPH id=%u tag=%s live=%u cells=%u wanted=%u qeph=%u inst_tx=%lu inst_rx=%lu"
          " rel_ok=%lu rel_idle=%lu rel_max=%lu rel_path=%lu rel_leave=%lu rel_newer=%lu"
          " rel_fail=%lu freed=%lu res_full=%lu drain_done=%lu drain_flush=%lu confirms=%lu"
-         " unconfirms=%lu cells_short=%lu rel_last=%lu rel_pidle=%lu\n",
+         " unconfirms=%lu cells_short=%lu rel_last=%lu rel_pidle=%lu rel_noack=%lu\n",
          node_id, tag_s, eph_live(&tab), n_inst, wanted, qe, (unsigned long)s->installs_tx,
          (unsigned long)s->installs_rx, (unsigned long)s->released[EPH_REL_SUCCESS],
          (unsigned long)s->released[EPH_REL_IDLE], (unsigned long)s->released[EPH_REL_MAX],
@@ -871,7 +994,7 @@ pqcw_eph_print(const char *tag_s)
          (unsigned long)s->freed, (unsigned long)s->res_full, (unsigned long)s->drain_done,
          (unsigned long)s->drain_flush, (unsigned long)s->confirms, (unsigned long)s->unconfirms,
          (unsigned long)s->cells_short, (unsigned long)s->released[EPH_REL_LAST],
-         (unsigned long)s->released[EPH_REL_PIDLE]);
+         (unsigned long)s->released[EPH_REL_PIDLE], (unsigned long)s->released[EPH_REL_NOACK]);
   printf("PQCW_EPU id=%u tag=%s bound=%lu orch=%lu tx_occ=%lu rx_occ=%lu att=%lu att_ok=%lu"
          " att_noack=%lu lost_eb_tx=%lu lost_eb_rx=%lu lost_uc_tx=%lu lost_uc_rx=%lu"
          " lost_cm_tx=%lu lost_cm_rx=%lu won_eb_tx=%lu won_eb_rx=%lu won_uc_tx=%lu"
@@ -880,7 +1003,8 @@ pqcw_eph_print(const char *tag_s)
          " orphan_cells=%lu orphan_flush=%lu meta_start=%lu meta_done=%lu meta_failed=%lu"
          " meta_rx=%lu pace_n=%lu pace_sum_ms=%lu pace_max_ms=%lu path_parent=%lu"
          " path_nbr=%lu leaves=%lu opp=%lu opp_f=%lu lost_f_eb=%lu lost_f_uc=%lu"
-         " lost_f_cm=%lu guard_f=%lu rot_idle=%lu\n",
+         " lost_f_cm=%lu guard_f=%lu rot_idle=%lu ls_eph_ok=%lu ls_eph_skip=%lu"
+         " ls_eph_noack_tx=%lu noack_stops=%lu rebind=%lu rebind_wait=%lu nbr_excl=%lu\n",
          node_id, tag_s, (unsigned long)c->bound, (unsigned long)c->orch,
          (unsigned long)c->tx_occ, (unsigned long)c->rx_occ, (unsigned long)c->att,
          (unsigned long)c->att_ok, (unsigned long)c->att_noack,
@@ -900,5 +1024,8 @@ pqcw_eph_print(const char *tag_s)
          (unsigned long)c->path_parent, (unsigned long)c->path_nbr, (unsigned long)c->leaves,
          (unsigned long)c->opp, (unsigned long)c->opp_f, (unsigned long)c->lost_f[0],
          (unsigned long)c->lost_f[1], (unsigned long)c->lost_f[2], (unsigned long)c->guard_f,
-         (unsigned long)c->rot_idle);
+         (unsigned long)c->rot_idle, (unsigned long)c->ls_eph_ok, (unsigned long)c->ls_eph_skip,
+         (unsigned long)c->ls_eph_noack_tx, (unsigned long)c->noack_stops,
+         (unsigned long)c->rebind, (unsigned long)c->rebind_wait,
+         (unsigned long)c->nbr_excl_cells);
 }

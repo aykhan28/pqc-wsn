@@ -27,17 +27,49 @@ static void sniff_out(int status) {
 
 NETSTACK_SNIFFER(pqcw_sniffer, sniff_in, sniff_out);
 
-/* Linked with -Wl,--wrap,link_stats_packet_sent (see Makefile). */
+#ifndef PQCW_EPH
+#define PQCW_EPH 0
+#endif
+#ifndef PQCW_LSTLOG
+#define PQCW_LSTLOG 0
+#endif
+
+/* Linked with -Wl,--wrap,link_stats_packet_sent (see Makefile). PQCW_LSTLOG=1
+   (diagnostics) logs every link-stats update: destination, MAC status,
+   transmissions, whether the frame was bound to the ephemeral slotframe
+   (handle 3) and the ETX (x128) before / after the update. */
 void __real_link_stats_packet_sent(const linkaddr_t *lladdr, int status, int numtx);
 void __wrap_link_stats_packet_sent(const linkaddr_t *lladdr, int status, int numtx);
 void __wrap_link_stats_packet_sent(const linkaddr_t *lladdr, int status, int numtx) {
+#if PQCW_LSTLOG
+  const struct link_stats *ls = link_stats_from_lladdr(lladdr);
+  unsigned etx0 = ls != NULL ? ls->etx : 0;
+#endif
   if(numtx > 0) {
     pqcw_tm.mac_tx_ucast += (uint32_t)numtx;
   }
   if(status != MAC_TX_OK) {
     pqcw_tm.mac_tx_fail++;
   }
+#if PQCW_EPH
+  {
+    int pqcw_eph_ls_filter(int status, int *numtx);
+    int n0 = numtx;
+    if(pqcw_eph_ls_filter(status, &numtx)) {
+      __real_link_stats_packet_sent(lladdr, status, numtx);
+    }
+    numtx = n0;
+  }
+#else
   __real_link_stats_packet_sent(lladdr, status, numtx);
+#endif
+#if PQCW_LSTLOG
+  ls = link_stats_from_lladdr(lladdr);
+  printf("PQCW_LST id=%u dst=%u st=%d ntx=%d sf=%u etx0=%u etx1=%u\n", node_id,
+         lladdr != NULL ? lladdr->u8[LINKADDR_SIZE - 1] : 0, status, numtx,
+         (unsigned)packetbuf_attr(PACKETBUF_ATTR_TSCH_SLOTFRAME), etx0,
+         ls != NULL ? (unsigned)ls->etx : 0u);
+#endif
 }
 
 void pqcw_tm_init(void) {

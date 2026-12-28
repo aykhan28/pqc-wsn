@@ -73,8 +73,13 @@ def write(df, name):
 
 
 def mode_of(name):
-    m = re.search(r"(?:^|_)(b0|b8|eph)(?:_|$)", name)
+    m = re.search(r"(?:^|_)(b0|b8|eph)(?:nx)?(?:_|$)", name)
     return m.group(1)
+
+
+def nbr_excl_of(name):
+    """1 for the PQCW_EPH_NBR_EXCL=1 runs (J2, '_ephnx_')."""
+    return int("_ephnx_" in name)
 
 
 def csc_geometry(path):
@@ -245,7 +250,7 @@ def eph_checks(tg, nodes, ztag, ua, t1):
         res["eph_qeph_end"] += kvint(e, "qeph")
         for k in ("inst_tx", "inst_rx", "freed", "confirms", "unconfirms", "cells_short",
                   "res_full", "drain_done", "drain_flush", "rel_ok", "rel_idle", "rel_max",
-                  "rel_path", "rel_leave", "rel_newer", "rel_fail", "rel_last", "rel_pidle"):
+                  "rel_path", "rel_leave", "rel_newer", "rel_fail", "rel_last", "rel_pidle", "rel_noack"):
             sums[k] += kvint(e, k)
         for k in ("bound", "orch", "tx_occ", "rx_occ", "att", "att_ok", "att_noack",
                   "lost_eb_tx", "lost_eb_rx", "lost_uc_tx", "lost_uc_rx", "lost_cm_tx",
@@ -253,7 +258,9 @@ def eph_checks(tg, nodes, ztag, ua, t1):
                   "won_cm_rx", "guard_skips", "ucrx_lost_eph", "add_fail", "rm_fail",
                   "orphan_cells", "orphan_flush", "meta_start", "meta_done", "meta_failed",
                   "pace_n", "pace_sum_ms", "pace_max_ms", "path_parent", "path_nbr", "leaves",
-                  "opp", "opp_f", "lost_f_eb", "lost_f_uc", "lost_f_cm", "guard_f", "rot_idle"):
+                  "opp", "opp_f", "lost_f_eb", "lost_f_uc", "lost_f_cm", "guard_f", "rot_idle",
+                  "ls_eph_ok", "ls_eph_skip", "ls_eph_noack_tx", "noack_stops", "rebind",
+                  "rebind_wait", "nbr_excl"):
             sums[k] += kvint(u, k)
         if kvint(e, "inst_tx") + kvint(e, "inst_rx") != kvint(e, "freed") + kvint(e, "live"):
             bad.append(f"conservation_n{n}")
@@ -306,7 +313,7 @@ def eph_diag(L, t0, t1):
         d_rec_cand0=sum(1 for r in tx if r["cand"] == 0),
         d_e2e_transfers=len(e2e_all), d_e2e_used=len(e2e_used))
     for c, nm in enumerate(("ok", "idle", "max", "path", "leave", "newer", "fail", "last",
-                            "pidle")):
+                            "pidle", "noack")):
         out[f"d_tx_end_{nm}"] = sum(1 for r in tx if r["cause"] == c)
         out[f"d_rx_end_{nm}"] = sum(1 for r in rx_ if r["cause"] == c)
     return out
@@ -366,7 +373,7 @@ def chain():
         ok = g[g.success == 1]
         lat = pd.to_numeric(ok.lat_ms, errors="coerce").dropna()
         row = dict(topology=f"chain{hops}", prr=g.prr.iloc[0], system=g.system.iloc[0],
-                   mode=g["mode"].iloc[0], run=name,
+                   mode=g["mode"].iloc[0], run=name, seed=int(g.seed.iloc[0]), nbr_excl=0,
                    completed=int(str(g.run_result.iloc[0]).startswith("OK")),
                    handshakes=len(g), successes=len(ok), hsr_pct=100 * len(ok) / len(g),
                    lat_med_s=lat.median() / 1000 if len(lat) else np.nan,
@@ -458,6 +465,7 @@ def storm():
 
         hop1 = [n for n in range(2, 21) if depth.get(n) == 1]
         row = dict(topology="storm20", prr=rx.MESH_RX, system=rr.system, mode=mode, run=name,
+                   seed=int(re.search(r"_s(\d+)$", name).group(1)), nbr_excl=nbr_excl_of(name),
                    completed=int(open(os.path.join(d, "result.txt")).read().startswith("OK")),
                    handshakes=len(nn), successes=len(ok),
                    hsr_pct=100 * len(ok) / len(nn) if len(nn) else np.nan,
@@ -520,7 +528,8 @@ def main():
     S = pd.DataFrame(rows + r2)
     order = {"b0": 0, "b8": 1, "eph": 2}
     S["o"] = S["mode"].map(order)
-    S = S.sort_values(["topology", "prr", "system", "o"], ascending=[True, False, True, True])
+    S = S.sort_values(["topology", "prr", "system", "o", "nbr_excl", "seed"],
+                      ascending=[True, False, True, True, True, True])
     S = S.drop(columns="o")
     write(S, f"{EXP}_smoke_runs.csv")
     write(pd.DataFrame(nrows + n2), f"{EXP}_smoke_nodes.csv")

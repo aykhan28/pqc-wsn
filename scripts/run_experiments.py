@@ -226,6 +226,25 @@ def fw_variants(fwset):
     return v
 
 
+def build_j2_nx(log):
+    """J2: mesh ephemeral builds with the neighbour Rx exclusion
+    (PQCW_EPH_NBR_EXCL=1, docs/ARCHITECTURE.md Section 2.6.8)."""
+    node = os.path.join(ROOT, "src", "node")
+    for s in J0_SYSTEMS:
+        dgram = MESH_DGRAM[s]
+        subprocess.run(["make", "TARGET=cooja", "clean"], cwd=node, stdout=log, stderr=log)
+        cmd = ["make", "-j8", "TARGET=cooja", "pqc-node.cooja", f"PQCW_CFG={s}", "PQCW_MAC=tsch",
+               "PQCW_QBUF=fair", "PQCW_DIAG=1", "PQCW_FIX47=1", "PQCW_QPROBE=1", "PQCW_UALOG=1",
+               "PQCW_BURST=0", "PQCW_EPH=1", "PQCW_EPH_NBR_EXCL=1", "PQCW_MESH=1"]
+        if dgram:
+            cmd.append(f"PQCW_RAW_DGRAM={dgram}")
+        if subprocess.run(cmd, cwd=node, stdout=log, stderr=log).returncode != 0:
+            sys.exit(f"firmware build failed: j2 nx {s}")
+        dst = os.path.join(FW_DIR, fw_name(s, "tsch", "fair", 1, dgram) + "_mesh_j2ephnx.cooja")
+        os.replace(os.path.join(node, "build", "cooja", "pqc-node.cooja"), dst)
+        print("built", os.path.relpath(dst, ROOT))
+
+
 def build_j0(log, tag="j0"):
     """Phase 4.7b smoke firmware: (c) / (d), chain and mesh, b0 / b8 / eph
     (tag j0: Stage 1 design; j1: early release, offset rotation, storm
@@ -256,9 +275,11 @@ def build_j0(log, tag="j0"):
 
 def build_firmware(fwset="base"):
     os.makedirs(FW_DIR, exist_ok=True)
-    if fwset in ("J0", "J1"):
+    if fwset in ("J0", "J1", "J2"):
         with open(os.path.join(ROOT, "logs", f"fw_build_{fwset}.log"), "w") as log:
             build_j0(log, fwset.lower())
+            if fwset == "J2":
+                build_j2_nx(log)
         return
     node = os.path.join(ROOT, "src", "node")
     log = open(os.path.join(ROOT, "logs", f"fw_build_{fwset}.log"), "w")
@@ -511,9 +532,19 @@ def matrix(exp, seeds):
                              fwsfx=f"_mesh47b{b}", all_cmds=["adm 1"] if adm else [],
                              adm=adm, storm_extra=extra, cool=HDIAG_COOL_S, burst=b)
                     jobs.append(j)
-    elif exp in ("J0", "J1"):
+    elif exp == "J1lst":
+        # J1 firmware + link-stats trace (PQCW_LSTLOG=1): the failed J1 run
+        j = job(exp, "eph", "kem_auth_pqfrag", "tsch", 5, 0.85, 1, diag=1)
+        j.update(fwsfx="_j1lsteph", burst=0, tail=J0_TAIL_S)
+        jobs.append(j)
+    elif exp in ("J0", "J1", "J2"):
         fwt = exp.lower()
         for seed in seeds:
+            if exp == "J2" and seed in (2, 3):
+                # Section 2.6.8 item 1d: the failed J1 configuration
+                j = job(exp, "eph", "kem_auth_pqfrag", "tsch", 5, 0.85, seed, diag=1)
+                j.update(fwsfx="_j2eph", burst=0, tail=J0_TAIL_S)
+                jobs.append(j)
             if seed != 1:
                 continue
             for mode in J0_MODES:
@@ -538,6 +569,11 @@ def matrix(exp, seeds):
                              adm=adm, storm_extra=extra, cool=HDIAG_COOL_S,
                              burst=8 if mode == "b8" else 0, end_grace=2)
                     jobs.append(j)
+                    if exp == "J2" and mode == "eph":
+                        # neighbour Rx exclusion (PQCW_EPH_NBR_EXCL=1)
+                        j = dict(j, name=f"{scen}_{tag}_{mac}_ephnx_s{seed}",
+                                 fwsfx="_mesh_j2ephnx")
+                        jobs.append(j)
     elif exp == "I2diag":
         for seed in seeds:
             if seed > I2_DIAG_SEEDS:
@@ -878,7 +914,7 @@ def seed_range(s):
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("action", choices=["build", "run", "parse"])
-    p.add_argument("exp", nargs="?", choices=["A", "B", "C", "pilot", "Ddiag", "D", "D2", "E", "Areg", "A1152", "G", "Gdiag", "H", "Hdiag", "H47", "Hdiag47", "H47o", "F47", "E47", "Gdiag_all", "I1", "I2", "I1diag", "I2diag", "J0", "J1",
+    p.add_argument("exp", nargs="?", choices=["A", "B", "C", "pilot", "Ddiag", "D", "D2", "E", "Areg", "A1152", "G", "Gdiag", "H", "Hdiag", "H47", "Hdiag47", "H47o", "F47", "E47", "Gdiag_all", "I1", "I2", "I1diag", "I2diag", "J0", "J1", "J1lst", "J2",
                                             "F", "Fdiag"])
     p.add_argument("--fwset", default="base", help="firmware set to build: base, D, D2, F, Fdiag, G or H")
     p.add_argument("--seeds", default="1-20")
