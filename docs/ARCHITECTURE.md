@@ -840,7 +840,7 @@ confirmation (2F − 1 consecutive acknowledged frames) and the unconfirmation c
 the record's own frames. Outcomes of frames queued under an earlier record of the same
 transfer (previous round) are ignored.
 
-**4. Neighbour Rx exclusion (`PQCW_EPH_NBR_EXCL`, default 0).** With 1, the sender also
+**4. Neighbour Rx exclusion (`PQCW_EPH_NBR_EXCL`, default 0; removed after J2).** With 1, the sender also
 excludes h(n), the Orchestra unicast Rx offset, of every IPv6 neighbour n from its Tx
 candidates (in addition to the exclusions of Section 2.6.7). Counter `nbr_excl`
 (candidates removed by this rule); records with fewer than 4 candidates are counted in
@@ -849,7 +849,15 @@ In the J2 storm runs the rule removed no candidate (`nbr_excl` = 0 on every node
 runs with 0 and 1 produced identical logs (apart from pointer values): the
 `unicast_per_neighbor_rpl_ns_pr3355` rule installs a shared Tx link at h(n) for every
 neighbour it is notified of (`neighbor_updated`), and `orchestra_uc_mask()` already
-excludes every offset of Orchestra's unicast slotframe.
+excludes every offset of Orchestra's unicast slotframe. The flag was therefore removed;
+the J2 `_ephnx_` runs were made with commit 45e8e51.
+
+**Known limitation (link-stats isolation).** A successful frame in ephemeral cells is
+reported to link-stats as one acknowledged transmission: its retransmissions (NOACKs in
+ephemeral cells before the ACK) are hidden from the ETX estimate, and a failed one is not
+reported at all. The ETX of a next hop therefore reflects its Orchestra-cell
+transmissions and only the first-attempt view of its ephemeral-cell successes; the hidden
+attempts are counted apart (`ls_eph_noack_tx`).
 
 ## 3. Pillar 3 — Downgrade-Resistant Adaptive PQC Controller
 

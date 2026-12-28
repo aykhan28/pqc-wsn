@@ -78,7 +78,8 @@ def mode_of(name):
 
 
 def nbr_excl_of(name):
-    """1 for the PQCW_EPH_NBR_EXCL=1 runs (J2, '_ephnx_')."""
+    """1 for the J2 runs with the neighbour Rx exclusion ('_ephnx_'; flag
+    PQCW_EPH_NBR_EXCL of commit 45e8e51, removed, docs/ARCHITECTURE.md 2.6.8)."""
     return int("_ephnx_" in name)
 
 

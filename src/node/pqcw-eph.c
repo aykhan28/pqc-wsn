@@ -33,8 +33,7 @@
  *   pqcw-telemetry.c); 2 consecutive ephemeral NOACKs to a next hop end its
  *   TX records (EPH_REL_NOACK) and re-bind its queued ephemeral-bound frames
  *   to their Orchestra cells; hop confirmation counts only the frames of the
- *   record itself (record generation in the frame tag); PQCW_EPH_NBR_EXCL=1
- *   also excludes the Orchestra unicast Rx offsets of all IPv6 neighbours.
+ *   record itself (record generation in the frame tag).
  * - A 250 ms ctimer runs eph_tick() (timeouts, draining), detects parent
  *   switches, neighbour removal and TSCH leave, and keeps the installed cells
  *   equal to the cells implied by the live records (plus the Tx cells of a
@@ -66,9 +65,6 @@
 
 #ifndef PQCW_EPH_EB_GUARD
 #define PQCW_EPH_EB_GUARD 1
-#endif
-#ifndef PQCW_EPH_NBR_EXCL
-#define PQCW_EPH_NBR_EXCL 0
 #endif
 #define EPH_NOACK_STOP 2u /* consecutive ephemeral NOACKs that end a hop */
 #define EPH_HANDLE 3u
@@ -159,7 +155,6 @@ struct pqcw_eph_cnt {
   /* Section 2.6.8 */
   uint32_t ls_eph_ok, ls_eph_skip, ls_eph_noack_tx; /* link-stats filter */
   uint32_t noack_stops, rebind, rebind_wait;
-  uint32_t nbr_excl_cells;                          /* offsets excluded as neighbours' Rx */
 } pqcw_eph_cnt;
 
 /* ASN of the timeslot being scheduled (link selection wrapper), else the
@@ -229,18 +224,6 @@ static eph_mask_t orchestra_uc_mask(void) {
       if(l->timeslot < EPH_L) {
         m |= (eph_mask_t)1u << l->timeslot;
       }
-    }
-  }
-  return m;
-}
-
-/* Orchestra unicast Rx offsets h(n) of all IPv6 neighbours. */
-static eph_mask_t nbr_rx_mask(void) {
-  eph_mask_t m = 0;
-  for(uip_ds6_nbr_t *nb = uip_ds6_nbr_head(); nb != NULL; nb = uip_ds6_nbr_next(nb)) {
-    const uip_lladdr_t *ll = uip_ds6_nbr_get_ll(nb);
-    if(ll != NULL) {
-      m |= (eph_mask_t)1u << eph_h(((const uint8_t *)ll)[LINKADDR_SIZE - 1]);
     }
   }
   return m;
@@ -457,15 +440,9 @@ pqcw_eph_packet_ready(void)
       eph_mask_t m = eph_tx_mask_to(&tab, next);
       if(m == 0) {
         uint16_t cn[EPH_L];
-        eph_mask_t rx, ex;
+        eph_mask_t rx;
         (void)eph_cells_wanted(&tab, self_id, cn, &rx);
-        ex = orchestra_uc_mask() | rx | eph_tx_mask_others(&tab, next);
-        if(PQCW_EPH_NBR_EXCL) {
-          eph_mask_t nm = nbr_rx_mask();
-          pqcw_eph_cnt.nbr_excl_cells += eph_popcount(eph_tx_cand(self_id, next, ex) & nm);
-          ex |= nm;
-        }
-        m = eph_tx_cand(self_id, next, ex);
+        m = eph_tx_cand(self_id, next, orchestra_uc_mask() | rx | eph_tx_mask_others(&tab, next));
       }
       eph_set_mask(&tab, rec, m);
       if(m != 0) {
@@ -1004,7 +981,7 @@ pqcw_eph_print(const char *tag_s)
          " meta_rx=%lu pace_n=%lu pace_sum_ms=%lu pace_max_ms=%lu path_parent=%lu"
          " path_nbr=%lu leaves=%lu opp=%lu opp_f=%lu lost_f_eb=%lu lost_f_uc=%lu"
          " lost_f_cm=%lu guard_f=%lu rot_idle=%lu ls_eph_ok=%lu ls_eph_skip=%lu"
-         " ls_eph_noack_tx=%lu noack_stops=%lu rebind=%lu rebind_wait=%lu nbr_excl=%lu\n",
+         " ls_eph_noack_tx=%lu noack_stops=%lu rebind=%lu rebind_wait=%lu\n",
          node_id, tag_s, (unsigned long)c->bound, (unsigned long)c->orch,
          (unsigned long)c->tx_occ, (unsigned long)c->rx_occ, (unsigned long)c->att,
          (unsigned long)c->att_ok, (unsigned long)c->att_noack,
@@ -1026,6 +1003,5 @@ pqcw_eph_print(const char *tag_s)
          (unsigned long)c->lost_f[1], (unsigned long)c->lost_f[2], (unsigned long)c->guard_f,
          (unsigned long)c->rot_idle, (unsigned long)c->ls_eph_ok, (unsigned long)c->ls_eph_skip,
          (unsigned long)c->ls_eph_noack_tx, (unsigned long)c->noack_stops,
-         (unsigned long)c->rebind, (unsigned long)c->rebind_wait,
-         (unsigned long)c->nbr_excl_cells);
+         (unsigned long)c->rebind, (unsigned long)c->rebind_wait);
 }
