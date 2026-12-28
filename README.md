@@ -45,7 +45,7 @@ The workspace is fully self-contained:
 | [`docs/LITERATURE_MATRIX.md`](docs/LITERATURE_MATRIX.md) | Comparative literature matrix and synthesis of common bottlenecks |
 | [`docs/RESEARCH_PROPOSALS.md`](docs/RESEARCH_PROPOSALS.md) | Three ranked, gap-driven research proposals |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Unified cross-layer architecture: KEM-Auth, PQ-Frag, adaptive controller, experimental matrix |
-| [`docs/RESULTS.md`](docs/RESULTS.md) | Phase 4 evaluation (20-seed multi-hop matrix, statistics, success criteria) Phase 4.5 (5-hop root cause, loss sweep, 20-node mesh, Cortex-M4 footprint) , Phase 4.6 (PQ-Frag DoS guard, re-keying admission control, baseline refresh) and Phase 4.7a (Orchestra defect diagnosis and fix, Experiment H on TSCH re-run) |
+| [`docs/RESULTS.md`](docs/RESULTS.md) | Phase 4 evaluation (20-seed multi-hop matrix, statistics, success criteria) Phase 4.5 (5-hop root cause, loss sweep, 20-node mesh, Cortex-M4 footprint) , Phase 4.6 (PQ-Frag DoS guard, re-keying admission control, baseline refresh) and Phase 4.7a (Orchestra defect diagnosis and fix, Experiment H on TSCH re-run, ablation showing that the TSCH storm recovery comes mainly from the Orchestra fix, TSCH burst-mode sub-matrix) |
 
 Paper text extraction (PDFs in the git-ignored `papers/`, output to `logs/`):
 

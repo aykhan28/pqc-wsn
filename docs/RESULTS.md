@@ -489,7 +489,9 @@ energy than (a) over all 12 cells. The #2 thresholds were defined for KEM-Auth (
    - A near-simultaneous storm makes RPL discard congested parents. The deep subtree loses
      its route and 58–80 % of the background traffic is lost for every system; on TSCH the
      network does not recover within 5 min. Smaller handshakes delay the collapse, but
-     they do not prevent it.
+     they do not prevent it. On TSCH these results were measured with the Orchestra
+     defect of finding 10; the TSCH recovery and the PQ-Frag contribution on the fixed
+     rule are given there.
 7. **KEM-Auth fits the smallest target MCU (Phase 4.5, Section 11).**
    - With portable code, the signature baseline needs 95 % of a CC2652R's 80 KB RAM
      (51 KB of it ML-DSA signing stack); KEM-Auth needs 44 %, with 4.3 KB of protocol code.
@@ -523,6 +525,18 @@ energy than (a) over all 12 cells. The #2 thresholds were defined for KEM-Auth (
    - With the upstream fix (PR #3355), cool-down PDR rises from 20–30 % to 65–88 % and HSR
      from 19–27 % to 31–52 % for all systems (40 runs). Chain results are not affected
      (limitation L10).
+   - **Attribution of the TSCH storm recovery.** Most of the improvement over Phase 4.6
+     comes from the Orchestra fix (PR #3355), not from PQ-Frag: the fix alone gives
+     65–100 % of the HSR rise and 91–119 % of the cool-down PDR rise of every system,
+     including (a), which does not use PQ-Frag (cool-down PDR 19.8 → 64.9 %,
+     p_Holm = 0.037); the PQ-Frag `FAILED` fix adds no significant effect (all 24 tests
+     p_Holm = 1.00, Section 14.6). The contribution of PQ-Frag is therefore measured on
+     the fixed Orchestra rule, as (c) vs. (a) with both fixes: HSR 51.6 % vs. 31.1 %
+     (p_Holm = 0.008, δ = 0.87), storm PDR 39.8 % vs. 30.2 % (p_Holm = 0.10, n.s.) and
+     cool-down PDR 70.4 % vs. 64.9 % (p_Holm = 0.82, n.s.); Holm over the 9 tests of
+     `phase4_7a/H_pqfrag_vs_baseline_tsch.csv` (the same comparison in the three arms).
+     PQ-Frag raises the TSCH storm HSR, but the network-level recovery is due to the
+     scheduler fix.
    - Two PQ-Frag implementation findings: the guard costs 18 % bytes without attack,
      94 % of it from the per-block authentication field; forged NACKs exhaust the 8-round
      budget, and this failure was not signalled on the feedback path (fixed).
@@ -581,7 +595,7 @@ energy than (a) over all 12 cells. The #2 thresholds were defined for KEM-Auth (
 .venv/bin/python scripts/run_experiments.py run Gdiag_all --seeds 1-20 --workers 2
 .venv/bin/python scripts/scan_orchestra_impact.py                 # L10 impact scan
 .venv/bin/python scripts/analyze_phase47a.py                      # H47 (Section 14.5)
-.venv/bin/python scripts/analyze_phase47a_iso.py h f e g p95      # Sections 14.3, 14.6-14.9
+.venv/bin/python scripts/analyze_phase47a_iso.py h f e g p95 pq   # Sections 14.3, 14.6-14.9, finding 10
 .venv/bin/python scripts/run_experiments.py build --fwset I1      # also I2, I1diag (PQCW_BURST 0/4/8)
 .venv/bin/python scripts/run_experiments.py run I1 --seeds 1-10 --workers 2    # also I2
 .venv/bin/python scripts/run_experiments.py run I1diag --seeds 1 --workers 2
@@ -622,6 +636,7 @@ directory (the regression runs used a separate `build/fw_v45`).
 | `figures/fig6_loss_sweep`, `fig7_mesh_20node`, `fig8_cortex_m4_footprint` | Figures 6–8 |
 | `experiments/results/phase4_7a/H47_*.csv`, `summary_H47_tsch*.csv`, `summary_H46_tsch_recomputed.csv`, `H47_vs_H46_tsch.csv`, `H47_orchestra_fallback.csv` | Experiment H on TSCH with the Orchestra fix, comparison with Phase 4.6 (Section 14.5; `scripts/analyze_phase47a.py`) |
 | `experiments/results/phase4_7a/H_orchestra_only*.csv`, `H_three_arms*.csv` | Ablation of the two fixes, three arms with Holm (Section 14.6) |
+| `experiments/results/phase4_7a/H_pqfrag_vs_baseline_tsch.csv` | PQ-Frag contribution in the TSCH storm, (c) vs. (a) in each Orchestra arm (finding 10) |
 | `experiments/results/phase4_7a/F47_*.csv`, `summary_F47_tsch*.csv` | Experiment F on TSCH with the fixed firmware (Section 14.7) |
 | `experiments/results/phase4_7a/E47_*.csv`, `summary_E47_vs_E.csv` | Experiment E on TSCH at RX ≤ 0.75 with the fixed firmware (Section 14.8) |
 | `experiments/results/phase4_7a/G_guard_atk_mechanism.csv`, `summary_G_mechanism.csv` | Failure mechanism of the guarded PQ-Frag under attack (Section 14.3) |
@@ -915,7 +930,9 @@ the warm-up rate subtracted; depth = RPL hop count at the start of re-keying)
 - In the storm, (c) ranks first on every network metric (CSMA HSR +11 pp and PDR +12 pp
   vs (a), unadjusted p = 0.02–0.03; TSCH PDR +13.5 pp, unadjusted p = 0.006), and its
   median handshake latency is 2.9–3.6× lower than that of (a). None of these differences
-  is significant after the Holm correction.
+  is significant after the Holm correction. The TSCH values were measured with the
+  Orchestra defect; with the fixed rule, (c) vs. (a) is given in finding 10
+  (Section 6.1) and Section 14.6.
 - (d) does not improve on (c) in the mesh: its larger ML-KEM-1024 messages add load
   exactly when the network is congested. The controller's channel and energy inputs do
   not include network-wide load.

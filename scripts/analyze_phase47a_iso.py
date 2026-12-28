@@ -147,6 +147,28 @@ def exp_h_arms():
 
 
 # --------------------------------------------------------------------------
+# PQ-Frag contribution in the TSCH storm, per Orchestra arm: (c) vs. (a)
+def exp_pqfrag_contrib():
+    r0 = pd.read_csv(os.path.join(OLD, "H_runs.csv"))
+    arms = {"phase46": r0[r0.mac == "tsch"],
+            "orchestra_only": pd.read_csv(os.path.join(OUT, "H_orchestra_only.csv")),
+            "both_fixes": pd.read_csv(os.path.join(OUT, "H47_runs.csv"))}
+    tests = []
+    for arm, r in arms.items():
+        for m in ("hsr", "pdr_storm", "pdr_cool"):
+            c = r[r.system == "kem_auth_pqfrag"].sort_values("seed")[m].values
+            a = r[r.system == "baseline_sig"].sort_values("seed")[m].values
+            u = stats.mannwhitneyu(c, a, alternative="two-sided")
+            tests.append(dict(arm=arm, metric=m, mean_c=c.mean(), mean_a=a.mean(),
+                              diff=c.mean() - a.mean(), p=u.pvalue,
+                              cliffs_delta=ar.cliffs_delta(c, a)))
+    T = pd.DataFrame(tests)
+    T["p_holm"] = ar.holm(T.p.values)
+    write(T, "H_pqfrag_vs_baseline_tsch.csv")
+    return T
+
+
+# --------------------------------------------------------------------------
 # Experiment F (TSCH) on the fixed firmware
 # --------------------------------------------------------------------------
 def exp_f47():
@@ -364,6 +386,8 @@ def main():
     if "p95" in what:
         P = exp_p95_all()
         print(len(P), "cells;", P.groupby("source").size().to_dict())
+    if "pq" in what:
+        print(exp_pqfrag_contrib().round(4).to_string())
     if "g" in what:
         M, S, I = exp_g_mechanism()
         print(S.to_string())
