@@ -1970,11 +1970,12 @@ per-seed medians):
 | (d) + adm. | 4 | 175 / 190 | 163 [124, 202] | 707 [635, 867] | 0.18 |
 | (d) + adm. | 8 | 178 / 190 | 181 [138, 237] | 709 [537, 797] | 0.18 |
 
-No difference is significant. This view is biased: with BURST 0 mostly the easy
-handshakes succeed. The mean depth of the successful handshakes is 1.9 with BURST 0 and
-2.8–3.0 with burst mode (all handshakes: 2.95), and sensors at depth ≥ 3 complete
-19–23 % of their handshakes with BURST 0 but 83–100 % with burst mode. The rise of the
-(d) + admission median is therefore not a slowdown of comparable handshakes.
+No difference is significant. This view is likely biased: with BURST 0 mostly the
+shallow handshakes succeed. The mean depth of the successful handshakes is 1.9 with
+BURST 0 and 2.8–3.0 with burst mode (all handshakes: 2.95), and sensors at depth ≥ 3
+complete 19–23 % of their handshakes with BURST 0 but 83–100 % with burst mode. This
+selection effect is a plausible explanation for the rise of the (d) + admission median,
+not a demonstrated one: no comparison stratified by depth was made.
 
 **All handshakes: time to success** (failures censored at the 900 s handshake deadline;
 Kaplan-Meier median [seed-bootstrap 95 % CI], log-rank test). Origin "session": the
@@ -2044,34 +2045,46 @@ failures 1516 → 402; 6LoWPAN buffer drops 1132 → 2150; unicast NOACK attempt
   The root sends 1.9× as many unicast frames per slotframe, the mean MAC queue and the
   MAC queue-full drops fall (root −64 %, relays −57 %), and the unicast queueing delay
   falls (root 1.78 → 0.69 s). The queues still reach their peak (the root has no free
-  queue buffer at some point in every run), and the 6LoWPAN buffer drops at the relays
-  roughly double, so burst mode does not remove the buffer shortage; it shortens the
-  time frames spend in the MAC queue.
-- *Burst mode avoids time-source loss* — **holds.** Time-source losses fall from 434 to
-  16 and the maximum time since the last synchronisation of deeper sensors from 228 s
-  to 12 s, in line with the fewer TSCH leaves in I2 (Section 15.4).
+  queue buffer at some point in every run), and the 6LoWPAN buffer drops
+  ("not enough free bufs") roughly double at the relays and the deeper sensors (total
+  1132 → 2150; none at the root). What is measured is fewer MAC queue-full drops and
+  more 6LoWPAN buffer drops. An interpretation, not a demonstrated mechanism: the
+  bottleneck appears to shift from the MAC queue to the 6LoWPAN buffers. The 6LoWPAN
+  buffer drops are therefore one of the main evaluation metrics of Phase 4.7b.
+- *Burst mode avoids time-source loss* — **holds in the 3-seed probe diagnosis runs.**
+  Time-source losses fall from 434 to 16 and the maximum time since the last
+  synchronisation of deeper sensors from 228 s to 12 s. This is a description of 3
+  diagnosis runs per burst length, without a statistical test; it does not carry the
+  weight of the 10-seed I2 results. It is consistent with the significantly fewer TSCH
+  leaves in I2 (Section 15.4).
 - *This happens through faster keepalives or EBs* — **not supported.** The EB delay is
   unchanged (about 2 s, half the 3.97 s EB slotframe), and keepalives are too rare
   during the storm (0.5–2.7 per node) to show an effect; their delay does not fall.
   The counters do not show which mechanism prevents the losses; it was not measured
   beyond the correlation with the shorter MAC queueing delay and the lower NOACK ratio.
-- *Burst slots harm neighbours' unicast traffic* — **measurable but small.** In the
-  BURST 8 runs 174, 314 and 319 unicast NOACK attempts (3.0–7.4 % of all unicast NOACKs)
-  occur in exactly the timeslot in which the destination's own unicast Rx cell was
-  replaced by a burst slot. These NOACKs do not occur without burst mode by
-  construction. Overall the unicast NOACK ratio is lower with burst mode at the root
-  and the deeper sensors and unchanged at the depth-1 relays (41 % vs. 42 %).
+- *Burst slots harm neighbours' unicast traffic* — **measurable, upper bound about
+  5 %.** In the BURST 8 runs 174, 314 and 319 unicast NOACK attempts (3.0–7.4 % of all
+  unicast NOACKs, 5.2 % pooled) occur in exactly the timeslot in which the destination's
+  own unicast Rx cell was replaced by a burst slot. Some of these attempts would have
+  failed anyway (channel loss, collisions); this base rate was not measured with
+  BURST 0, so the share is an upper bound on the NOACKs caused by burst slots. Overall
+  the unicast NOACK ratio is lower with burst mode at the root and the deeper sensors and
+  unchanged at the depth-1 relays (41 % vs. 42 %).
 
-**BURST 8 as the Phase 4.7b baseline.** In the 20-node storm BURST 8 raises HSR from
-about 51 % to 94–100 %, shortens the time to success from about 800 s to about 190 s
-(KM median) and keeps time-source losses close to zero, at no significant energy cost;
-a temporary-cell scheme therefore has to be compared with BURST 8, not with BURST 0. Its
-harm to neighbouring unicast cells is measurable: about 5 % of the unicast NOACKs in the
-diagnosis runs fall on a receiver whose Rx cell was taken by a burst slot, and 39–43 %
-of the burst timeslots coincide with scheduled unicast cells. This harm does not show in
-the network-level results, where the NOACK ratio and the MAC queueing delay are lower
-with burst mode, but a temporary-cell scheme that reserves dedicated cells avoids it by
-design.
+**BURST 8 as the Phase 4.7b baseline.** In the 20-node storm (10 seeds) BURST 8 raises
+HSR from about 51 % to 94–100 % and shortens the time to success from about 800 s to
+about 190 s (KM median). Energy per node does not differ significantly from BURST 0
+(Section 15.4, `summary_I2_tests.csv`: (c) 56.6 → 46.3 mJ, (d) + admission 80.7 →
+54.8 mJ, p_Holm 0.13–0.64). In the 3-seed probe diagnosis runs time-source losses
+nearly disappear (434 → 16). A temporary-cell scheme therefore has to be compared with
+BURST 8, not with BURST 0. Its harm to neighbouring unicast cells is measurable: at most
+about 5 % of the unicast NOACKs in the diagnosis runs fall on a receiver whose Rx cell
+was taken by a burst slot (an upper bound, see above), and 39–43 % of the burst
+timeslots coincide with scheduled unicast cells. This harm does not show in the
+network-level results, where the NOACK ratio and the MAC queueing delay are lower with
+burst mode, but a temporary-cell scheme that reserves dedicated cells avoids it by
+design. Phase 4.7b should report the 6LoWPAN buffer drops at the relays as a main
+metric, since burst mode doubles them in the diagnosis runs.
 
 ### 15.5 How much of the expected temporary-cell gain does burst mode already give?
 
@@ -2086,12 +2099,13 @@ design.
   overflows its queue buffers. On RX 0.85 no significant change remains, except a slower
   (d) at 5 hops with BURST 4.
 - **20-node storm: a large network-level gain.** BURST 8 raises HSR from about 51 % to
-  94–100 % and the storm PDR by 36–49 percentage points, almost removes TSCH leaves and
-  time-source losses, and shortens the time to success (KM median about 800 s →
-  190 s). The latency of the successful handshakes alone is not significantly reduced
-  (a biased comparison, Section 15.4.1), and 41–45 % of the burst timeslots replace a
-  scheduled Orchestra cell, which causes about 5 % of the unicast NOACKs (Section
-  15.4.2).
+  94–100 % and the storm PDR by 36–49 percentage points, almost removes TSCH leaves, and
+  shortens the time to success (KM median about 800 s → 190 s); time-source losses
+  nearly disappear in the 3-seed probe diagnosis runs. The latency of the successful
+  handshakes alone is not significantly reduced (a likely biased comparison, Section
+  15.4.1). 41–45 % of the burst timeslots replace a scheduled Orchestra cell; at most
+  about 5 % of the unicast NOACKs fall on such a replaced Rx cell, and the 6LoWPAN buffer
+  drops at the relays double (Section 15.4.2).
 - **Implications for Phase 4.7b.** (1) BURST 8 (not BURST 0) is the baseline a
   temporary-cell scheme has to beat in the mesh storm. (2) A temporary-cell scheme has to
   reserve cells hop by hop along the whole path, with the relay's forwarding capacity
