@@ -62,6 +62,8 @@ var allCmds = {all_cmds};
 var booted = 0;
 var lastSeq = -1;
 var allDone = false;
+var tailSent = false;
+var tailTags = 0;
 var endTags = {{}};
 var pendSeq = -1;
 var pendSid = "";
@@ -133,12 +135,31 @@ while(true) {{
   if(msg.indexOf('PQCW_TM') == 0 && msg.indexOf('tag=e' + lastSeq + ' ') > 0) {{
     endTags[id] = 1;
   }}
-  if(allDone) {{
+  if(allDone && !tailSent) {{
     var n = 0;
     for(var k in endTags) n++;
     if(n >= N) {{
-      log.testOK();
+      if({tail_ms} > 0) {{
+        /* tail window (Phase 4.7b leak check): idle, then tag z on every node */
+        tailSent = true;
+        GENERATE_MSG({tail_ms}, 'PQCW_TAIL');
+      }} else {{
+        log.testOK();
+      }}
     }}
+  }}
+  if(tailSent && msg.indexOf('PQCW_TAIL') == 0) {{
+    sendAll('tm z');
+  }}
+  if(tailSent && msg.indexOf('PQCW_TM') == 0 && msg.indexOf('tag=z ') > 0) {{
+    tailTags++;
+    if(tailTags == N) {{
+      /* 2 s grace: the last node prints its probe lines after PQCW_TM */
+      GENERATE_MSG(2000, 'PQCW_END');
+    }}
+  }}
+  if(tailSent && msg.indexOf('PQCW_END') == 0) {{
+    log.testOK();
   }}
   YIELD();
 }}
@@ -184,7 +205,7 @@ def build(a):
     script = SCRIPT.format(timeout_ms=a.timeout_s * 1000, nodes=nodes, atk_node=atk_node,
                            prr_map=prr_js, log_all="true" if a.log_all else "false",
                            init_cmds=js_list(init_cmds), atk_cmds=js_list(atk_cmds),
-                           all_cmds=js_list(a.all_cmd or []))
+                           all_cmds=js_list(a.all_cmd or []), tail_ms=a.tail_s * 1000)
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <simconf version="2022112801">
   <simulation>
@@ -302,9 +323,17 @@ while(true) {{
   }}
   if(phase == 5 && msg.indexOf('PQCW_TM') == 0 && msg.indexOf('tag=z ') > 0) {{
     tmCount++;
-    if(tmCount >= N) {{
-      log.testOK();
+    if(tmCount == N) {{
+      if({end_grace_ms} > 0) {{
+        /* grace: the last node prints its probe lines after PQCW_TM */
+        GENERATE_MSG({end_grace_ms}, 'PQCW_END');
+      }} else {{
+        log.testOK();
+      }}
     }}
+  }}
+  if(phase == 5 && msg.indexOf('PQCW_END') == 0) {{
+    log.testOK();
   }}
   YIELD();
 }}
@@ -333,7 +362,8 @@ def build_mesh(a):
         timeout_ms=a.timeout_s * 1000, nodes=n, sensor_cmds=js_list(sensor_cmds),
         root_cmds=js_list(root_cmds), join_max_ms=a.join_max_s * 1000,
         warm_ms=a.warm_s * 1000, window_s=a.window_s, storm_max_ms=a.storm_max_s * 1000,
-        cool_ms=a.cool_s * 1000, log_all="true" if a.log_all else "false")
+        cool_ms=a.cool_s * 1000, log_all="true" if a.log_all else "false",
+        end_grace_ms=a.end_grace_s * 1000)
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <simconf version="2022112801">
   <simulation>
@@ -396,6 +426,10 @@ def main():
     p.add_argument("--window-s", type=int, default=30)
     p.add_argument("--storm-max-s", type=int, default=600)
     p.add_argument("--cool-s", type=int, default=180)
+    p.add_argument("--end-grace-s", type=int, default=0,
+                   help="mesh: wait this long after the last tag z before ending (0: none)")
+    p.add_argument("--tail-s", type=int, default=0,
+                   help="chain: idle tail after the last end tag, then tag z (0: none)")
     p.add_argument("-o", "--output", required=True)
     a = p.parse_args()
     a.run_dir = os.path.abspath(os.path.dirname(a.output) or ".")

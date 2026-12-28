@@ -140,6 +140,14 @@ I2_RUNS = (("kem_auth_pqfrag", 0), ("full_adaptive", 1))
 I2_DIAG_BURSTS = [0, 8]
 I2_DIAG_SEEDS = 3
 I_SEEDS = 10
+# Phase 4.7b Stage 1 smoke test (J0, seed 1, no comparison): ephemeral cells
+# (eph) next to BURST 0 / BURST 8, all with the queue probe, the diagnosis
+# logs and the unicast-attempt log (PQCW_UALOG).
+J0_MODES = ["b0", "b8", "eph"]
+J0_SYSTEMS = ["kem_auth_pqfrag", "full_adaptive"]
+J0_HOPS = [3, 5]
+J0_PRRS = [1.0, 0.85]
+J0_TAIL_S = 60  # chain: idle tail before the final tag z (leak check)
 
 
 # --------------------------------------------------------------------------
@@ -218,8 +226,38 @@ def fw_variants(fwset):
     return v
 
 
+def build_j0(log):
+    """Phase 4.7b smoke firmware: (c) / (d), chain and mesh, b0 / b8 / eph."""
+    node = os.path.join(ROOT, "src", "node")
+    for mesh in (0, 1):
+        for s in J0_SYSTEMS:
+            for mode in J0_MODES:
+                dgram = MESH_DGRAM[s] if mesh else 0
+                subprocess.run(["make", "TARGET=cooja", "clean"], cwd=node, stdout=log, stderr=log)
+                cmd = ["make", "-j8", "TARGET=cooja", "pqc-node.cooja", f"PQCW_CFG={s}",
+                       "PQCW_MAC=tsch", "PQCW_QBUF=fair", "PQCW_DIAG=1", "PQCW_FIX47=1",
+                       "PQCW_QPROBE=1", "PQCW_UALOG=1",
+                       f"PQCW_BURST={8 if mode == 'b8' else 0}",
+                       f"PQCW_EPH={1 if mode == 'eph' else 0}"]
+                if dgram:
+                    cmd.append(f"PQCW_RAW_DGRAM={dgram}")
+                if mesh:
+                    cmd.append("PQCW_MESH=1")
+                r = subprocess.run(cmd, cwd=node, stdout=log, stderr=log)
+                if r.returncode != 0:
+                    sys.exit(f"firmware build failed: J0 {s} {mode} mesh={mesh}")
+                sfx = ("_mesh_j0" if mesh else "_j0") + mode
+                dst = os.path.join(FW_DIR, fw_name(s, "tsch", "fair", 1, dgram) + sfx + ".cooja")
+                os.replace(os.path.join(node, "build", "cooja", "pqc-node.cooja"), dst)
+                print("built", os.path.relpath(dst, ROOT))
+
+
 def build_firmware(fwset="base"):
     os.makedirs(FW_DIR, exist_ok=True)
+    if fwset == "J0":
+        with open(os.path.join(ROOT, "logs", "fw_build_J0.log"), "w") as log:
+            build_j0(log)
+        return
     node = os.path.join(ROOT, "src", "node")
     log = open(os.path.join(ROOT, "logs", f"fw_build_{fwset}.log"), "w")
     bursts = (BURSTS if fwset in ("I1", "I2") else [0, 4] if fwset == "I1diag"
@@ -471,6 +509,32 @@ def matrix(exp, seeds):
                              fwsfx=f"_mesh47b{b}", all_cmds=["adm 1"] if adm else [],
                              adm=adm, storm_extra=extra, cool=HDIAG_COOL_S, burst=b)
                     jobs.append(j)
+    elif exp == "J0":
+        for seed in seeds:
+            if seed != 1:
+                continue
+            for mode in J0_MODES:
+                for hops in J0_HOPS:
+                    for prr in J0_PRRS:
+                        for s in J0_SYSTEMS:
+                            j = job("J0", mode, s, "tsch", hops, prr, seed, diag=1)
+                            j.update(fwsfx=f"_j0{mode}", burst=8 if mode == "b8" else 0,
+                                     tail=J0_TAIL_S)
+                            jobs.append(j)
+                for s, adm in I2_RUNS:
+                    mac, scen = "tsch", "storm"
+                    win = MESH_WINDOWS[mac][scen]
+                    extra = H_ADM_EXTRA_S[mac] if adm else 0
+                    t = mesh_timing(mac, win, extra, HDIAG_COOL_S)
+                    tag = s + ("_adm" if adm else "")
+                    j = job("J0", scen, s, mac, 0, MESH_RX, seed, dgram=MESH_DGRAM[s],
+                            timeout=t["timeout"], diag=1)
+                    j.update(name=f"{scen}_{tag}_{mac}_{mode}_s{seed}", mesh=True,
+                             heap="768M", window=win, wall=MESH_WALL_S[mac],
+                             fwsfx=f"_mesh_j0{mode}", all_cmds=["adm 1"] if adm else [],
+                             adm=adm, storm_extra=extra, cool=HDIAG_COOL_S,
+                             burst=8 if mode == "b8" else 0, end_grace=2)
+                    jobs.append(j)
     elif exp == "I2diag":
         for seed in seeds:
             if seed > I2_DIAG_SEEDS:
@@ -566,6 +630,10 @@ def run_one(j, mem_max):
         gen += ["--prr-schedule", j["prr_schedule"]]
     if j.get("diag"):
         gen += ["--log-all"]
+    if j.get("tail"):
+        gen += ["--tail-s", str(j["tail"])]
+    if j.get("end_grace"):
+        gen += ["--end-grace-s", str(j["end_grace"])]
     subprocess.run(gen, check=True)
     java = [JAVA, "-Xms64M", f"-Xmx{j.get('heap', '512M')}", "-XX:ReservedCodeCacheSize=64M",
             "-XX:CompressedClassSpaceSize=128M", "-XX:MaxMetaspaceSize=192M",
@@ -807,7 +875,7 @@ def seed_range(s):
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("action", choices=["build", "run", "parse"])
-    p.add_argument("exp", nargs="?", choices=["A", "B", "C", "pilot", "Ddiag", "D", "D2", "E", "Areg", "A1152", "G", "Gdiag", "H", "Hdiag", "H47", "Hdiag47", "H47o", "F47", "E47", "Gdiag_all", "I1", "I2", "I1diag", "I2diag",
+    p.add_argument("exp", nargs="?", choices=["A", "B", "C", "pilot", "Ddiag", "D", "D2", "E", "Areg", "A1152", "G", "Gdiag", "H", "Hdiag", "H47", "Hdiag47", "H47o", "F47", "E47", "Gdiag_all", "I1", "I2", "I1diag", "I2diag", "J0",
                                             "F", "Fdiag"])
     p.add_argument("--fwset", default="base", help="firmware set to build: base, D, D2, F, Fdiag, G or H")
     p.add_argument("--seeds", default="1-20")

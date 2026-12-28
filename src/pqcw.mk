@@ -12,6 +12,7 @@ PQCW_SRCS := \
   $(PQCW_ROOT)/src/crypto/kem_auth.c \
   $(PQCW_ROOT)/src/crypto/baseline_sig.c \
   $(PQCW_ROOT)/src/transport/pqfrag.c \
+  $(PQCW_ROOT)/src/transport/ephcell.c \
   $(PQCW_ROOT)/src/adaptive/policy.c \
   $(PQCW_ROOT)/src/adaptive/controller.c \
   $(PQCW_ROOT)/src/adaptive/ratelimit.c \

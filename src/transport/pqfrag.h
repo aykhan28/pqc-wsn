@@ -255,6 +255,28 @@ const uint8_t *pqf_rx_msg(const pqf_rx_t *rx, uint16_t *len);
 /* Forgets the completed message (the caller has consumed it). */
 void pqf_rx_release(pqf_rx_t *rx);
 
+/* Metadata interface (Phase 4.7b, docs/ARCHITECTURE.md Section 2.6.2): the
+   engine reports transfer events, including the block count, to an optional
+   hook (one per program; NULL: none). PQ-Frag knows nothing else about the
+   MAC layer. TX_START: pqf_tx_start*() succeeded; TX_DONE / TX_FAILED: the
+   sender's state became DONE / FAILED (feedback, timeout or pqf_tx_finish());
+   RX_COMPLETE: the receiver completed the message. */
+enum {
+  PQF_META_TX_START = 1, PQF_META_TX_DONE = 2, PQF_META_TX_FAILED = 3, PQF_META_RX_COMPLETE = 4
+};
+typedef struct {
+  uint8_t ev;
+  uint16_t session_id;
+  uint8_t msg_id;
+  uint8_t block_cnt;
+  uint16_t block_payload;
+} pqf_meta_t;
+typedef void (*pqf_meta_fn_t)(const pqf_meta_t *m);
+void pqf_set_meta_hook(pqf_meta_fn_t fn);
+/* Ends a running transfer as DONE on an implicit acknowledgement by the
+   caller (e.g. the peer's next handshake message). */
+void pqf_tx_finish(pqf_tx_t *tx);
+
 /* Peeks the session id / type of any PQ-Frag datagram; returns -1 if malformed. */
 int pqf_peek(const uint8_t *in, size_t len, uint8_t *type, uint16_t *session_id, uint8_t *msg_id);
 

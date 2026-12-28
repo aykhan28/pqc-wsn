@@ -461,8 +461,20 @@ static void tx_pump(void) {
   }
   n = pqf_tx_next(&S->tx, dgram, sizeof(dgram));
   if(n > 0) {
+    uint32_t pace = PACE_MS_PER_FRAME * frames_per_block() + 1u;
+#if PQCW_TSCH && defined(PQCW_EPH) && PQCW_EPH
+    {
+      /* Phase 4.7b tempo rule: T_pace between block starts once the first
+         hop is confirmed for ephemeral cells (0 otherwise). */
+      extern uint32_t pqcw_eph_pace_ms(uint16_t sid, uint8_t msg, uint8_t k);
+      uint32_t ep = pqcw_eph_pace_ms(S->tx.session_id, S->tx.msg_id, frames_per_block());
+      if(ep > pace) {
+        pace = ep;
+      }
+    }
+#endif
     udp_out(dgram, n);
-    etimer_set(&S->pace_et, MS2TICKS(PACE_MS_PER_FRAME * frames_per_block() + 1u));
+    etimer_set(&S->pace_et, MS2TICKS(pace));
   } else {
     etimer_set(&S->rto_et, MS2TICKS(pqf_tx_timeout_ms(&S->tx, RTO_BASE_MS,
                                                   FRAME_MS * frames_per_block())));
@@ -766,7 +778,7 @@ static void process_message(void) {
   /* A message accepted by the handshake implicitly acknowledges the last
      message sent; ignored or invalid input (e.g. a forged reject) does not. */
   if(r != PQCW_HS_IGNORED && r >= 0 && (S->tx.state == PQF_TX_SENDING || S->tx.state == PQF_TX_WAIT_FB)) {
-    S->tx.state = PQF_TX_DONE;
+    pqf_tx_finish(&S->tx);
     stop_transport();
   }
   if(r != PQCW_HS_IGNORED && r >= 0) {
@@ -800,6 +812,12 @@ PROCESS_THREAD(pqcw_proto_process, ev, data)
 {
   int r;
   PROCESS_BEGIN();
+#if PQCW_TSCH && defined(PQCW_EPH) && PQCW_EPH
+  {
+    extern void pqcw_eph_init(void);
+    pqcw_eph_init();
+  }
+#endif
 
   while(1) {
     PROCESS_WAIT_EVENT();
@@ -957,6 +975,12 @@ static void serial_command(const char *line) {
     {
       extern void pqcw_qprobe_print(const char *tag);
       pqcw_qprobe_print(line + 3);
+    }
+#endif
+#if PQCW_TSCH && defined(PQCW_EPH) && PQCW_EPH
+    {
+      extern void pqcw_eph_print(const char *tag);
+      pqcw_eph_print(line + 3);
     }
 #endif
     if(guard_on) {

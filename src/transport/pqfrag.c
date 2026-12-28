@@ -62,6 +62,33 @@ int pqf_peek(const uint8_t *in, size_t len, uint8_t *type, uint16_t *session_id,
   return (*type >= PQF_T_DATA && *type <= PQF_T_ACK) ? 0 : -1;
 }
 
+/* Metadata interface: transfer events for a MAC-layer scheduler. */
+static pqf_meta_fn_t meta_fn;
+
+void pqf_set_meta_hook(pqf_meta_fn_t fn) {
+  meta_fn = fn;
+}
+
+static void meta_emit(uint8_t ev, uint16_t sid, uint8_t msg_id, uint8_t block_cnt,
+                      uint16_t block_payload) {
+  if(meta_fn != NULL) {
+    pqf_meta_t m;
+    m.ev = ev;
+    m.session_id = sid;
+    m.msg_id = msg_id;
+    m.block_cnt = block_cnt;
+    m.block_payload = block_payload;
+    meta_fn(&m);
+  }
+}
+
+static void meta_tx_end(const pqf_tx_t *tx, pqf_tx_state_t before) {
+  if(before != tx->state && (tx->state == PQF_TX_DONE || tx->state == PQF_TX_FAILED)) {
+    meta_emit(tx->state == PQF_TX_DONE ? PQF_META_TX_DONE : PQF_META_TX_FAILED,
+              tx->session_id, tx->msg_id, tx->block_cnt, tx->block_payload);
+  }
+}
+
 uint16_t pqf_block_payload(uint8_t k, uint16_t avail, uint16_t hc) {
   int32_t p;
   if(k == 0) {
@@ -96,8 +123,9 @@ static void set_all_pending(pqf_tx_t *tx) {
   }
 }
 
-int pqf_tx_start(pqf_tx_t *tx, pqf_mode_t mode, uint16_t session_id, uint8_t msg_id,
-                 const uint8_t *msg, uint16_t len, uint16_t block_payload, uint8_t max_rounds) {
+static int tx_start_impl(pqf_tx_t *tx, pqf_mode_t mode, uint16_t session_id, uint8_t msg_id,
+                         const uint8_t *msg, uint16_t len, uint16_t block_payload,
+                         uint8_t max_rounds) {
   uint32_t cnt;
   memset(tx, 0, sizeof(*tx));
   if(len == 0 || block_payload == 0 || len > PQF_MAX_MSG ||
@@ -121,6 +149,15 @@ int pqf_tx_start(pqf_tx_t *tx, pqf_mode_t mode, uint16_t session_id, uint8_t msg
   return 0;
 }
 
+int pqf_tx_start(pqf_tx_t *tx, pqf_mode_t mode, uint16_t session_id, uint8_t msg_id,
+                 const uint8_t *msg, uint16_t len, uint16_t block_payload, uint8_t max_rounds) {
+  int r = tx_start_impl(tx, mode, session_id, msg_id, msg, len, block_payload, max_rounds);
+  if(r == 0) {
+    meta_emit(PQF_META_TX_START, tx->session_id, tx->msg_id, tx->block_cnt, tx->block_payload);
+  }
+  return r;
+}
+
 static uint16_t block_len(uint16_t len, uint16_t bp, uint8_t cnt, unsigned i) {
   return (uint16_t)((i + 1u < cnt) ? bp : (uint16_t)(len - (uint32_t)(cnt - 1u) * bp));
 }
@@ -130,7 +167,7 @@ int pqf_tx_start_guarded(pqf_tx_t *tx, pqf_mode_t mode, uint16_t session_id, uin
                          uint8_t max_rounds) {
   uint8_t next[PQF_GUARD_TAG];
   if(block_payload > PQF_MAX_DGRAM - PQF_HDR_LEN - PQF_GUARD_EXT ||
-     pqf_tx_start(tx, mode, session_id, msg_id, msg, len, block_payload, max_rounds) != 0) {
+     tx_start_impl(tx, mode, session_id, msg_id, msg, len, block_payload, max_rounds) != 0) {
     memset(tx, 0, sizeof(*tx));
     return -1;
   }
@@ -149,6 +186,7 @@ int pqf_tx_start_guarded(pqf_tx_t *tx, pqf_mode_t mode, uint16_t session_id, uin
            block_len(len, block_payload, tx->block_cnt, (unsigned)i));
   }
   memcpy(tx->anchor, next, PQF_GUARD_TAG);
+  meta_emit(PQF_META_TX_START, tx->session_id, tx->msg_id, tx->block_cnt, tx->block_payload);
   return 0;
 }
 
@@ -348,7 +386,7 @@ static int tx_on_feedback_guarded(pqf_tx_t *tx, uint8_t type, const uint8_t *in,
   return PQF_EV_IGNORED;
 }
 
-int pqf_tx_on_feedback(pqf_tx_t *tx, const uint8_t *in, size_t len) {
+static int tx_on_feedback_impl(pqf_tx_t *tx, const uint8_t *in, size_t len) {
   uint8_t type, msg_id, any = 0;
   uint16_t sid;
   if(tx->state != PQF_TX_SENDING && tx->state != PQF_TX_WAIT_FB) {
@@ -393,7 +431,7 @@ int pqf_tx_on_feedback(pqf_tx_t *tx, const uint8_t *in, size_t len) {
   return new_round(tx);
 }
 
-int pqf_tx_on_timeout(pqf_tx_t *tx) {
+static int tx_on_timeout_impl(pqf_tx_t *tx) {
   int last;
   if(tx->state != PQF_TX_WAIT_FB && tx->state != PQF_TX_SENDING) {
     return PQF_EV_IGNORED;
@@ -419,6 +457,28 @@ uint32_t pqf_tx_timeout_ms(const pqf_tx_t *tx, uint32_t base_ms, uint32_t per_bl
 /* ------------------------------------------------------------------ */
 /* Receiver                                                             */
 /* ------------------------------------------------------------------ */
+
+int pqf_tx_on_feedback(pqf_tx_t *tx, const uint8_t *in, size_t len) {
+  pqf_tx_state_t before = tx->state;
+  int r = tx_on_feedback_impl(tx, in, len);
+  meta_tx_end(tx, before);
+  return r;
+}
+
+int pqf_tx_on_timeout(pqf_tx_t *tx) {
+  pqf_tx_state_t before = tx->state;
+  int r = tx_on_timeout_impl(tx);
+  meta_tx_end(tx, before);
+  return r;
+}
+
+void pqf_tx_finish(pqf_tx_t *tx) {
+  pqf_tx_state_t before = tx->state;
+  if(tx->state == PQF_TX_SENDING || tx->state == PQF_TX_WAIT_FB) {
+    tx->state = PQF_TX_DONE;
+  }
+  meta_tx_end(tx, before);
+}
 
 void pqf_rx_init(pqf_rx_t *rx, pqf_mode_t mode) {
   memset(rx, 0, sizeof(*rx));
@@ -765,8 +825,8 @@ static int rx_on_block_guarded(pqf_rx_t *rx, const uint8_t *in, size_t len,
   return PQF_EV_NONE;
 }
 
-int pqf_rx_on_block(pqf_rx_t *rx, const uint8_t *in, size_t len,
-                    uint8_t *fb, size_t cap, size_t *fb_len) {
+static int rx_on_block_impl(pqf_rx_t *rx, const uint8_t *in, size_t len,
+                            uint8_t *fb, size_t cap, size_t *fb_len) {
   uint8_t type, msg_id, flags, idx, cnt;
   uint16_t sid, plen;
   int is_last, eor;
@@ -870,6 +930,17 @@ int pqf_rx_on_block(pqf_rx_t *rx, const uint8_t *in, size_t len,
     return PQF_EV_FEEDBACK;
   }
   return PQF_EV_NONE;
+}
+
+int pqf_rx_on_block(pqf_rx_t *rx, const uint8_t *in, size_t len,
+                    uint8_t *fb, size_t cap, size_t *fb_len) {
+  pqf_rx_state_t before = rx->state;
+  int r = rx_on_block_impl(rx, in, len, fb, cap, fb_len);
+  if(before != PQF_RX_COMPLETE && rx->state == PQF_RX_COMPLETE) {
+    meta_emit(PQF_META_RX_COMPLETE, rx->session_id, rx->msg_id, rx->block_cnt,
+              rx->block_payload);
+  }
+  return r;
 }
 
 int pqf_rx_on_gap_timeout(pqf_rx_t *rx, uint8_t *fb, size_t cap, size_t *fb_len) {

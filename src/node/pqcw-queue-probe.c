@@ -18,6 +18,13 @@
  *   attempt (PQCW_NAK).
  * - tsch_queue_update_time_source(): time-source changes and losses.
  *
+ * Phase 4.7b: with PQCW_EPH the wrappers also report every enqueued, sent
+ * and freed frame to pqcw-eph.c; with PQCW_UALOG every unicast transmission
+ * attempt is logged (PQCW_UA: destination, ASN, channel offset, physical
+ * channel, slotframe, burst-continuation flag, MAC status, frame class; a
+ * burst continuation stays on the previous slot's channel, IEEE 802.15.4-2015) for the neighbour
+ * interference metric (docs/ARCHITECTURE.md, Section 2.6.4).
+ *
  * A 1 s ctimer samples the global TSCH queue length and the free queue
  * buffers for the time averages. Counters are printed by pqc-node.c
  * (PQCW_QP lines) at every phase tag; all counters are cumulative except
@@ -31,7 +38,21 @@
 #include "net/mac/mac.h"
 #include "net/mac/tsch/tsch.h"
 #include "net/mac/tsch/tsch-queue.h"
+#include "net/mac/tsch/tsch-schedule.h"
+#include "net/mac/tsch/tsch-slot-operation.h"
 #include <stdio.h>
+
+#ifndef PQCW_EPH
+#define PQCW_EPH 0
+#endif
+#ifndef PQCW_UALOG
+#define PQCW_UALOG 0
+#endif
+#if PQCW_EPH
+void pqcw_eph_on_add(const struct tsch_packet *p);
+void pqcw_eph_on_sent(const struct tsch_packet *p, const struct tsch_link *link, uint8_t status);
+void pqcw_eph_on_free(const struct tsch_packet *p);
+#endif
 
 #define QP_CLASSES 4 /* 0 EB, 1 keepalive, 2 unicast data, 3 broadcast data */
 #define QP_TRACK 48  /* > TSCH packet pool (QUEUEBUF_NUM) of the mesh builds */
@@ -130,6 +151,9 @@ __wrap_tsch_queue_add_packet(const linkaddr_t *addr, uint8_t max_transmissions,
     }
   }
   peaks();
+#if PQCW_EPH
+  pqcw_eph_on_add(p);
+#endif
   return p;
 }
 
@@ -150,6 +174,9 @@ __wrap_tsch_queue_free_packet(struct tsch_packet *p)
       break;
     }
   }
+#if PQCW_EPH
+  pqcw_eph_on_free(p);
+#endif
   __real_tsch_queue_free_packet(p);
 }
 
@@ -171,6 +198,20 @@ __wrap_tsch_queue_packet_sent(struct tsch_neighbor *n, struct tsch_packet *p,
     printf("PQCW_NAK id=%u dst=%u cls=%u asn=%lu\n", node_id,
            a != NULL ? a->u8[LINKADDR_SIZE - 1] : 0, c, (unsigned long)tsch_current_asn.ls4b);
   }
+#if PQCW_UALOG
+  if(n != NULL && !n->is_broadcast && link != NULL) {
+    const linkaddr_t *a = tsch_queue_get_nbr_address(n);
+    struct tsch_slotframe *sf = tsch_schedule_get_slotframe_by_handle(link->slotframe_handle);
+    int burst = sf != NULL && TSCH_ASN_MOD(tsch_current_asn, sf->size) != link->timeslot;
+    printf("PQCW_UA id=%u dst=%u asn=%lu co=%u ch=%u sf=%u b=%d st=%u cls=%u\n", node_id,
+           a != NULL ? a->u8[LINKADDR_SIZE - 1] : 0, (unsigned long)tsch_current_asn.ls4b,
+           tsch_current_channel_offset, tsch_current_channel, link->slotframe_handle, burst,
+           mac_tx_status, c);
+  }
+#endif
+#if PQCW_EPH
+  pqcw_eph_on_sent(p, link, mac_tx_status);
+#endif
   return __real_tsch_queue_packet_sent(n, p, link, mac_tx_status);
 }
 

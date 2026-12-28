@@ -50,6 +50,13 @@ struct orchestra_rule;
 extern struct orchestra_rule eb_per_time_source, unicast_per_neighbor_rpl_ns_pr3355, default_common;
 #define ORCHESTRA_CONF_RULES { &eb_per_time_source, &unicast_per_neighbor_rpl_ns_pr3355, &default_common }
 #endif
+#if defined(PQCW_EPH) && PQCW_EPH
+/* Phase 4.7b Stage 1: fragmentation-aware ephemeral cells (pqcw-eph.c,
+   docs/ARCHITECTURE.md Section 2.6). The callback lets Orchestra bind every
+   frame first and re-binds eligible PQ-Frag frames to slotframe 3 (17 slots). */
+#define TSCH_CALLBACK_PACKET_READY pqcw_eph_packet_ready
+#define TSCH_SCHEDULE_CONF_MAX_LINKS 64
+#endif
 #define IEEE802154_CONF_PANID 0x81a5
 #if PQCW_DIAG
 /* Phase 4.7a diagnosis: log Orchestra neighbour add/remove (pqc-node.c), then

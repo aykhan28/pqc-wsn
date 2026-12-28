@@ -13,7 +13,7 @@ CC      ?= cc
 WARN    := -Wall -Wextra -Wpedantic -Werror
 CFLAGS  := -O2 -std=c99 -g $(PQCW_INCLUDES)
 
-TESTS := test_handshake test_pqfrag test_controller
+TESTS := test_handshake test_pqfrag test_controller test_ephcell
 
 PQCW_OBJS := $(patsubst $(PQCW_ROOT)/src/%.c,$(BUILD)/pqcw/%.o,$(PQCW_SRCS))
 PQCLEAN_LIBS := $(foreach s,$(PQCLEAN_SCHEMES),$(BUILD)/lib$(notdir $(s)).a)

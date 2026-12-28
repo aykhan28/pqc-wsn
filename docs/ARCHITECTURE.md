@@ -377,8 +377,8 @@ active on-path adversary in Cooja.
   queued (`Q_max ≤ QUEUEBUF_CONF_NUM − 1`). PQ-Frag works with the stock queue size of 8.
 - *TSCH*: Phase 3 uses Orchestra's default rules (EB per time source, unicast per
   neighbor for RPL non-storing mode, default common), which already give every parent/child
-  pair dedicated sender-based unicast cells. A temporary handshake slotframe with `n_cells`
-  cells remains a Phase 4 tuning option and is not implemented yet.
+  pair dedicated unicast cells (receiver-based in the RPL non-storing rule). A temporary
+  handshake slotframe is designed in Section 2.6 (Phase 4.7b).
 
 ### 2.5 Hardware Calibration Model for Cooja
 
@@ -425,6 +425,311 @@ only): ML-KEM-512/768/1024 `clean` = 3,518 / 3,582 / 3,776 B `.text`, plus 5,838
 shared FIPS 202 (Keccak) code.
 
 ---
+
+### 2.6 Phase 4.7b, Stage 1: Fragmentation-Aware Ephemeral TSCH Cells (design)
+
+**Status: design only, not implemented.** Stage 1 covers PQ-Frag transfers only, i.e.
+systems (c) and (d). RAW 6LoWPAN fragmentation of (a) / (b), SCHC ACK-on-Error and the
+RFC 8931 fragment-forwarding modes are out of scope for this stage.
+
+**Motivation (measured in Phase 4.7a, `docs/RESULTS.md` Section 15).**
+- On a lossless 3- and 5-hop chain, BURST 8 made the first relay overflow its queue
+  buffers: the root sent in 216 burst continuation timeslots, the relay forwarded in 78,
+  and the relay dropped 16 (a) / 15 (c) datagrams ("not enough free bufs"); (a) never
+  completed, (c) and (d) became 139–373 % slower (Section 15.3).
+- In the 3-seed probe diagnosis runs of the 20-node storm (I2diag), 6LoWPAN buffer drops
+  rose from 1132 to 2150 with BURST 8 while MAC queue-full drops fell from 1516 to 402
+  (Section 15.4.2).
+- In the same runs about 5 % of the unicast NOACKs fell on a receiver whose own unicast
+  Rx cell had been taken by a burst slot. The BURST 0 base rate of these NOACKs was not
+  measured, so 5 % is an upper bound.
+
+Burst mode adds capacity on one link without coordinating the next hop and without
+respecting other cells. The ephemeral cells below add capacity on every hop of the path,
+match the relay's outflow to its inflow by pacing at the source, and never take a
+node's own Orchestra unicast cells.
+
+#### 2.6.1 Schedule
+
+- **Base schedule, unchanged.** Orchestra with the rules EB per time source (slotframe
+  397, handle 0), RPL non-storing unicast with PR #3355 (17, handle 1, receiver-based,
+  `ORCHESTRA_CONF_UNICAST_SENDER_BASED` = 0) and default common (31, handle 2). Timeslot
+  length 10 ms (Contiki-NG default), unchanged. Channel offsets as in Orchestra
+  (common 0, EB 1, unicast 2–3 with the 4-channel hopping sequence).
+- **Ephemeral slotframe: handle 3, length L_E = 17 timeslots (170 ms).**
+  - L_E equals the unicast period, so the timeslot offset of an ephemeral cell has a
+    fixed relation to every Orchestra unicast cell of the same node. The offsets of a
+    node's own unicast Rx cell and of its unicast Tx cells can therefore be excluded
+    once, and an ephemeral cell never coincides with them (Section 2.6.2). This
+    protects exactly the cells whose loss caused the burst-mode NOACKs.
+  - 17 is coprime with the EB (397) and common (31) periods. Coincidences with these
+    cells cannot be avoided: each ephemeral cell coincides with a given common cell once
+    every 17 × 31 = 527 timeslots (5.27 s, 1/31 of its occurrences) and with a given EB
+    cell once every 17 × 397 = 6749 timeslots (67.5 s). The priority rule below decides
+    them.
+  - A shorter coprime length (e.g. 7 or 11) would give more cells per second but would
+    coincide with the node's own unicast Rx cell in 1/17 of its occurrences, i.e.
+    reproduce the burst-mode harm. A longer multiple of 17 (34) halves the capacity per
+    cell without a benefit.
+- **Cells.** Every receiver X listens on a receiver-based set R_X of r = 8 ephemeral Rx
+  cells; a sender S uses at most n_E = 4 of them as Tx cells (2.6.2; defaults,
+  configurable). Ephemeral Tx links are shared (`LINK_OPTION_TX | LINK_OPTION_SHARED`).
+- **Several senders, one receiver.** In the storm several children send to the same
+  parent (and all depth-1 sensors to the root) at the same time. Two options were
+  considered:
+  - *Offsets derived from the sender–receiver pair, one dedicated set per sender.* The
+    receiver then needs n_E Rx cells per active sender (e.g. 5 senders × 4 = 20 > 17
+    timeslots at the root) and has to know each sender's exclusions; and since the
+    receiver has one radio, it can still receive at most one frame per timeslot.
+  - *Chosen: one receiver-based Rx set R_X, a pair-seeded choice inside it, shared cells
+    with TSCH backoff.* The receiver's ephemeral Rx cells stay bounded at r per node
+    regardless of the number of senders; each sender takes its n_E cells from R_X in an
+    order seeded by the (S, X) address pair, so concurrent senders start on different
+    cells of R_X where possible; when two senders still use the same cell, the shared-cell
+    CSMA backoff of TSCH resolves the collision. The receiver's capacity (r cells per
+    170 ms) is the explicit bottleneck, as it physically is. Collisions are measured as
+    ephemeral Tx attempts without ACK (2.6.4), not assumed away.
+- **Channel offset.** An ephemeral cell into X uses X's Orchestra unicast channel offset
+  (`ORCHESTRA_LINKADDR_HASH(X)` mod 2 + 2, i.e. 2 or 3). Offsets 0 and 1 carry the common
+  and EB cells of every node in range, and the 4-channel hopping sequence leaves no free
+  offset. Therefore a third node Z in interference range whose own unicast Rx cell falls
+  into the same timeslot on the same channel offset can still lose a frame to an
+  ephemeral transmission. Ephemeral cells do not remove this harm; it is measured with
+  the same neighbour-NOACK metric as for burst mode (2.6.4).
+- **Packet binding.** Eligible frames get `PACKETBUF_ATTR_TSCH_SLOTFRAME` = 3 and
+  `PACKETBUF_ATTR_TSCH_TIMESLOT` = 0xffff (any ephemeral cell to that neighbour). All
+  other frames are bound by Orchestra as before. The hook is a project-level
+  `TSCH_CALLBACK_PACKET_READY` (`pqcw_eph_packet_ready`) that binds eligible frames and
+  calls `orchestra_callback_packet_ready()` for all others; `tsch.h` only defines the
+  Orchestra callback if the project has not (`#ifndef`), so `third_party/` is not
+  modified.
+
+**Priority rule at coinciding cells.** TSCH resolves coinciding links with the IEEE
+802.15.4 rule in `tsch_schedule_get_next_active_link()`: a Tx link wins over an Rx link,
+and among links of the same kind the lowest slotframe handle wins; if the winning Tx link
+has no packet, the lowest-handle Rx link at that timeslot is used as backup. The ephemeral
+slotframe gets the highest handle (3), which gives the order
+
+| Rank | Cell | Effect on an ephemeral cell at the same timeslot |
+|---:|---|---|
+| 1 | EB (handle 0) | EB Tx and EB Rx win over an ephemeral cell of the same kind |
+| 2 | Orchestra unicast (handle 1) | Sender: never coincides with its ephemeral Tx cells (own Rx and unicast Tx offsets excluded, 2.6.2). Receiver X: its own unicast Rx offset is excluded; one of its unicast Tx cells may coincide with an ephemeral Rx cell, and then the unicast Tx cell is used if X has a frame for that neighbour, otherwise the ephemeral Rx cell (TSCH backup link). At the two nodes of an ephemeral link no unicast Rx cell is taken; third nodes in range: see "Channel offset" above |
+| 3 | Orchestra common (handle 2) | Wins over an ephemeral Tx cell (both Tx, lower handle); wins over an ephemeral Rx cell (common is Tx and Rx) |
+| 4 | Ephemeral (handle 3) | Used only when no higher-ranked cell is active at that timeslot |
+
+**Exception: ephemeral Tx over the time source's EB Rx, and the EB guard.** By the
+Tx-before-Rx rule an ephemeral **Tx** cell would win over the EB **Rx** cell of the
+node's time source: during a transfer at most n_E of every 17 time-source EBs
+(n_E / 17 ≈ 24 %). Stage 1 therefore skips the ephemeral Tx cell at run time in exactly
+these timeslots (EB guard, `PQCW_EPH_EB_GUARD` = 1 by default): the link-time wrapper of
+`tsch_schedule_get_next_active_link()` (2.6.4) checks, for the ASN of the selected link,
+whether the selected link is an ephemeral Tx link and the time source's EB Rx link of the
+EB slotframe is active in the same timeslot; if so, it returns the EB Rx link instead. This
+changes TSCH's link choice from outside `third_party/` and is a deliberate scheduling
+policy. Its cost is at most one ephemeral Tx occurrence per EB period (397 timeslots, in
+which a sender has about 4 × 397 / 17 ≈ 93 ephemeral Tx occurrences, i.e. ≤ 1.1 %); it is
+counted (`eb_guard_skips`). With `PQCW_EPH_EB_GUARD` = 0 the plain TSCH rule applies, for
+an ablation. With or without the guard, **time-source losses and the maximum time since
+the last synchronisation are main metrics** of every ephemeral-cell evaluation (they are
+the I2diag counters `ts_loss` and `sync_age_max_s`).
+
+At a relay, ephemeral Tx and ephemeral Rx cells never coincide: the relay excludes its own
+ephemeral Rx cells when it chooses its Tx cells (2.6.2).
+
+#### 2.6.2 Allocation along the path
+
+No new signalling message and no change to the PQ-Frag wire format: every node on the
+path reads the existing 6-byte PQ-Frag header (`type`, `session_id`, `msg_id`,
+`block_cnt`) of DATA datagrams on the PQ-Frag UDP port.
+
+- **Eligibility.** DATA blocks of a message with `block_cnt` ≥ B_min = 4. ACK, NACK and
+  short messages (e.g. KA_FIN of KEM-Auth) stay in Orchestra cells.
+- **Where each node learns of the transfer.**
+  - *Initiator / root as sender:* PQ-Frag reports `(session_id, msg_id, block_cnt, k)`
+    through a metadata callback when a message transfer starts, and DONE / FAILED when
+    it ends. This is the only interface between PQ-Frag and the cell module.
+  - *Every node as receiver (relay or destination):* a link-time wrapper of
+    `tcpip_input()` (called by `sicslowpan.c` for every reassembled datagram, before
+    forwarding or delivery) parses the PQ-Frag header of incoming datagrams.
+  - *Relay as sender:* the packet-ready hook sees the forwarded datagram in `uip_buf`
+    while 6LoWPAN fragments it, and the next hop in `PACKETBUF_ADDR_RECEIVER`.
+- **Cell positions (no negotiation).** h(·) is Orchestra's unicast timeslot
+  (`ORCHESTRA_LINKADDR_HASH mod 17`).
+  - **Receiver set.** R_X = the first r = 8 offsets of a permutation π_X of
+    {0 … 16} \ {h(X)} seeded with the link-layer address of X. X installs ephemeral
+    **Rx** cells on all of R_X when the first eligible datagram of a transfer arrives;
+    R_X is the same for every sender and every transfer into X (reference-counted).
+  - **Sender choice.** A sender S orders R_X by a permutation seeded with the pair
+    (S, X) and uses as **Tx** cells the first n_E offsets that are not in
+    E_S = {h(S)} ∪ {h(N) : S has an Orchestra unicast Tx cell to N} ∪ R_S^active,
+    where R_S^active is S's own installed ephemeral Rx set (non-empty at a relay during
+    a transfer). The exclusions are explicit: S's own unicast Rx cell, its unicast Tx
+    cells and, at a relay, **its own ephemeral Rx cells** never coincide with its
+    ephemeral Tx cells. X needs no knowledge of E_S, because it listens on all of R_X.
+  - **Expected cells.** A source (no own ephemeral Rx set) gets n_E = 4 in nearly all
+    cases. A relay with d unicast Tx cells keeps about r · (1 − r/16) · (1 − d/16)
+    offsets, ≈ 3.25 for d = 3; it uses min(n_E, available) and counts the shortfall
+    (`cells_short`).
+- **Hop confirmation.** The first eligible block of a message travels in Orchestra
+  cells. S uses ephemeral cells towards X only after all frames of one block of that
+  transfer were MAC-acknowledged by X and a guard of G = 2 ephemeral slotframes
+  (340 ms) has elapsed, so that X has reassembled the datagram and installed its Rx
+  cells.
+- **Loss.**
+  - First datagram lost: X installs nothing, S is not confirmed and keeps using
+    Orchestra cells; PQ-Frag's NACK / timeout recovery resends the block.
+  - A frame sent in an ephemeral cell is finally dropped by the MAC (`ret` ≠ `MAC_TX_OK`
+    after all retransmissions, seen by the existing `tsch_queue_free_packet()` wrapper
+    of `pqcw-queue-probe.c`): S marks the hop unconfirmed and falls back to Orchestra
+    for the following blocks until the next confirmation. A transfer therefore never
+    does worse than the base schedule plus the lost frames, which PQ-Frag recovers.
+  - Rx installed but the sender never confirms: the Rx cells expire with the idle
+    timer.
+- **Tempo rule (source pacing).** Today PQ-Frag on TSCH sends the next block as soon as
+  the local queue has `k + 2` free buffers; nothing limits the source to the rate the
+  relays can forward. With ephemeral cells the source of a transfer waits at least
+
+  T_pace = ⌈ β · k · L_E · ETX_1 / (n_E · (1 − ĉ)) ⌉ timeslots
+
+  between the starts of consecutive blocks, where k is the number of frames per block,
+  ETX_1 the RPL link ETX to the first hop, n_E the source's number of ephemeral Tx cells,
+  ĉ the fraction of the source's ephemeral Tx occurrences lost, and β = 1.5 the headroom
+  for downstream hops with up to 1.5× the first-hop ETX or fewer cells (a relay with
+  ≥ n_E / 1.5 ≈ 3 cells is covered).
+  - **Window of ĉ.** Per (sender, next hop): scheduled ephemeral Tx occurrences and those
+    lost to a higher-ranked cell or skipped by the EB guard, over a sliding window of the
+    last 8 ephemeral slotframes (136 timeslots, 1.36 s), counted in the
+    `tsch_schedule_get_next_active_link()` wrapper; ĉ = lost / scheduled, 0 until the
+    window has 8 slotframes, reset at every hop (re)confirmation; T_pace is recomputed at
+    the start of every block. Contention losses in shared cells are not part of ĉ; they
+    are covered by β.
+  - **β sensitivity.** β = 1.5 is a design default, not a tuned value. A sensitivity
+    sweep (β ∈ {1.0, 1.25, 1.5, 2.0}) is planned after the Stage 1 smoke test, as a
+    separate, approved experiment.
+  - Each relay forwards on up to n_E cells and receives on the cells its senders use, so
+    its nominal outflow capacity matches its inflow; the source rate k / T_pace stays
+    below both while the relay keeps ≥ n_E / β cells. Example: k = 2, ETX_1 = 1, ĉ = 0,
+    n_E = 4 → T_pace = 13 timeslots (130 ms) per block, 15.4 frames/s, against 5.9
+    frames/s for one Orchestra unicast cell per 170 ms.
+  - The rule is checked, not assumed: the relay 6LoWPAN buffer drops and the relay peak
+    TSCH queue (`pqcw-queue-probe.c`) must stay at their BURST 0 level or below.
+
+#### 2.6.3 Release and leak prevention
+
+Each node keeps a table of at most N_RES = 4 transfer records `(session_id, msg_id,
+role, next hop)`, reference-counted per installed cell set. A record ends:
+
+| Event | Sender (S) | Receiver / relay (X) |
+|---|---|---|
+| **Success** | PQ-Frag reports DONE (ACK received) | Destination: message complete (ACK sent), after a linger of 2 s for duplicate last blocks. Relay: forwards the PQ-Frag ACK of that `(session_id, msg_id)`, or a DATA block of a later `msg_id` of the same session |
+| **Timeout** | No eligible frame of the transfer for T_idle = 20 s, or the handshake deadline (900 s) | Same |
+| **Path change** | RPL parent switch (upward), a later block of the transfer routed to another next hop (downward source route), removal of the next hop from the DS6 neighbour table, or TSCH leave: the record for the old next hop ends | TSCH leave |
+| **Table full** | A new transfer does not get cells; it uses Orchestra (counter `res_full`) | Same |
+
+- **Draining instead of removal.** A TSCH neighbour queue is served only from its head,
+  and a frame bound to the ephemeral slotframe can only leave in an ephemeral cell. Removing
+  the ephemeral Tx cells while such a frame is queued would strand that neighbour's queue,
+  the failure class of contiki-ng/contiki-ng issue #3354. A record that ends therefore stops
+  binding new frames, keeps its Tx cells until no ephemeral-bound frame is left in the
+  queue to that neighbour, and removes them then. After T_drain = 5 s the remaining frames
+  to that neighbour are flushed (`tsch_queue_free_packets_to()`, counter `drain_flush`)
+  and PQ-Frag recovers them. Rx cells are removed when their reference count reaches 0.
+- **Leak test.**
+  - Unit tests (native, `tests/`) drive the record table against a mock schedule with
+    success, timeout, path change, lost ACK at a relay, table full, interleaved sessions
+    and a randomised event fuzz. Invariant after every event: installed cells equal the
+    cells implied by the live records; after the last event and T_max: 0 records, 0 cells.
+  - Cooja: every node prints `PQCW_EPH` (live records, installed ephemeral cells,
+    ephemeral-bound frames queued, releases by cause, `drain_flush`) at every phase tag.
+    A leak is any non-zero live record, cell or queued ephemeral-bound frame at the end of
+    the 600 s recovery window.
+
+#### 2.6.4 Counters (Stage 1 implementation)
+
+`pqcw-queue-probe.c` is kept and extended:
+- **Relay 6LoWPAN buffer drops** (`not enough free bufs`, from the 6LoWPAN warning log) and
+  MAC queue-full drops, peak and mean TSCH queue (existing).
+- **Coincidences**, from a link-time wrapper of `tsch_schedule_get_next_active_link()`: for
+  every timeslot in which an ephemeral link coincides with an Orchestra link, the winner by
+  slotframe and direction (`eph_lost_eb`, `eph_lost_common`, `eph_over_eb_rx`, `eph_tx_rx`)
+  and whether the winning link was used.
+- **Use:** frames sent and received in ephemeral cells, ephemeral cells without a frame,
+  ephemeral Tx attempts without ACK (collisions between senders and losses).
+- **Time synchronisation (main metrics):** time-source losses, maximum and mean time since
+  the last synchronisation (as in I2diag), `eb_guard_skips`.
+- **Neighbour unicast harm, comparable with burst mode.** Every ephemeral transmission
+  (ASN, channel offset, sender, receiver) and every unicast transmission attempt with its
+  result are logged in the diagnosis build. Two metrics, computed identically for
+  BURST 0, BURST 8 and ephemeral cells:
+  1. *Own Rx cell taken* (the I2diag metric of `docs/RESULTS.md` Section 15.4.2): NOACKs
+     whose destination's own unicast Rx cell was replaced in that ASN. Expected 0 for
+     ephemeral cells by construction; measured, not assumed.
+  2. *Same-slot interference*: the NOACK ratio of unicast attempts between third nodes in
+     timeslots with an ephemeral (or burst) transmission on the same physical channel
+     (a burst continuation keeps the previous slot's channel, IEEE 802.15.4-2015) within
+     the UDGM interference range of the attempt's destination (range and positions read
+     from the run's simulation file),
+     against the NOACK ratio of the same nodes in all other timeslots of the run (the
+     base rate, which the 4.7a-ek upper bound lacked).
+  The BURST 8 reference needs new diagnosis runs with every burst slot logged, because
+  I2diag logged only replaced Rx cells.
+- **Release and leak:** installs, releases by cause, `drain_flush`, `cells_short`,
+  `res_full`, live records and cells at every tag.
+
+#### 2.6.5 Stage 1 evaluation plan
+
+- Unit tests with `-Wall -Wextra -Wpedantic -Werror`.
+- One-seed smoke test (no comparison): chain 3 and 5 hops × RX 1.00 / 0.85 and the 20-node
+  storm, BURST 0 / BURST 8 / ephemeral cells, (c) and (d) + admission; checks: completion,
+  leaks, counter consistency, unexpected behaviour.
+- The 10-seed matrix follows only after approval; its comparison baseline in the storm
+  is BURST 8 (Section 15.5 of `docs/RESULTS.md`), its main metrics include the relay
+  6LoWPAN buffer drops.
+
+#### 2.6.6 Stage 1 implementation
+
+Files: `src/transport/ephcell.{h,c}` (portable core: offsets, pacing formula, transfer
+records; no Contiki-NG dependency), `src/node/pqcw-eph.c` (Contiki-NG glue),
+`src/node/pqcw-queue-probe.c` (frame outcomes, `PQCW_UA` log), `tests/test_ephcell.c`.
+Build flags: `PQCW_EPH=1` (requires `PQCW_FIX47=1`, `PQCW_QPROBE=1`, `PQCW_BURST=0`),
+`PQCW_EPH_EB_GUARD` (default 1), `PQCW_UALOG=1` (unicast-attempt log, any TSCH build).
+`third_party/` is not modified; Contiki-NG is reached through the project-level
+`TSCH_CALLBACK_PACKET_READY` and five link-time wrappers (`tcpip_input`,
+`tsch_schedule_get_next_active_link`, `tsch_queue_get_unicast_packet_for_any` and the
+queue-probe wrappers). Details fixed during implementation:
+
+- **Tx links use the broadcast address.** A first build installed the ephemeral Tx
+  links with the next hop's address. TSCH then counts them in the neighbour's
+  `tx_links_count`, and `tsch_queue_get_unicast_packet_for_any()` no longer serves
+  that neighbour's queue in Orchestra's receiver-based shared Tx cells (which use the
+  broadcast address): Orchestra-bound frames to the next hop stalled, the queue
+  filled, 6LoWPAN dropped datagrams and the handshake failed (3-hop chain, RX 1.00,
+  seed 1). Ephemeral Tx links therefore use the broadcast address, like Orchestra's
+  cells, and the wrapper of `tsch_queue_get_unicast_packet_for_any()` makes an
+  ephemeral Tx cell serve only the queue of the neighbour it was installed for (the
+  head frame must still be bound to slotframe 3, link selector).
+- **Hop confirmation rule.** A TX record is confirmed after 2F − 1 consecutive
+  MAC-acknowledged frames of its transfer, F being the number of frames per datagram
+  (largest observed). Since all frames of a datagram are queued together, such a run
+  contains every frame of at least one datagram. Then the guard G (340 ms) applies.
+- **Block count at the source.** At the source, the block count is taken from the
+  PQ-Frag metadata interface (`pqf_set_meta_hook`: TX_START / TX_DONE / TX_FAILED /
+  RX_COMPLETE events with session, message and block count); PQ-Frag has no other
+  dependency on the MAC. Relays and the destination read the 6-byte PQ-Frag header of
+  the datagram (`uip_buf`), which PQ-Frag does not change.
+- **Orphan safety net.** If a draining record ends while ephemeral-bound frames are
+  still queued to its next hop (flush refused because TSCH was locked), the glue keeps
+  that neighbour's last Tx cells installed and flushes again at the next tick (counters
+  `orphan_cells`, `orphan_flush`); a run is leak-free only if both stay 0 and no record,
+  cell or ephemeral-bound frame remains at the final tag.
+- **Coincidence counters** are taken when TSCH schedules the slot: a Tx link counts as
+  used if a frame for it is queued at that moment (the same test as
+  `get_packet_and_neighbor_for_link()`), otherwise its backup Rx link counts.
+- **Path change detection:** the preferred RPL parent is polled every 250 ms; a next hop
+  without IPv6 neighbour entry ends its TX records; TSCH leave frees every record.
+- **Chain leak check:** the J0 chain runs add an idle tail of 60 s after the last
+  handshake (`gen_csc.py --tail-s`), then tag z on every node; the storm runs use the
+  tag z at the end of the 600 s recovery window.
 
 ## 3. Pillar 3 — Downgrade-Resistant Adaptive PQC Controller
 

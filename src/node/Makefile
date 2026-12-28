@@ -92,6 +92,30 @@ ifeq ($(PQCW_MAC),tsch)
     LDFLAGS += -Wl,--wrap,tsch_queue_add_packet -Wl,--wrap,tsch_queue_free_packet
     LDFLAGS += -Wl,--wrap,tsch_queue_packet_sent -Wl,--wrap,tsch_queue_update_time_source
   endif
+  # Phase 4.7b Stage 1: ephemeral TSCH cells (pqcw-eph.c, design in
+  # docs/ARCHITECTURE.md Section 2.6). Needs the PR #3355 rule, the queue
+  # probe (frame outcomes) and no burst mode. PQCW_UALOG=1 logs every unicast
+  # transmission attempt (neighbour interference metric, any build).
+  PQCW_EPH ?= 0
+  PQCW_UALOG ?= 0
+  CFLAGS += -DPQCW_EPH=$(PQCW_EPH) -DPQCW_UALOG=$(PQCW_UALOG)
+  ifneq ($(PQCW_EPH),0)
+    ifneq ($(PQCW_FIX47),1)
+      $(error PQCW_EPH=1 needs PQCW_FIX47=1)
+    endif
+    ifeq ($(PQCW_QPROBE),0)
+      $(error PQCW_EPH=1 needs PQCW_QPROBE=1)
+    endif
+    ifneq ($(PQCW_BURST),0)
+      $(error PQCW_EPH=1 needs PQCW_BURST=0)
+    endif
+    PROJECT_SOURCEFILES += pqcw-eph.c
+    LDFLAGS += -Wl,--wrap,tcpip_input -Wl,--wrap,tsch_schedule_get_next_active_link
+    LDFLAGS += -Wl,--wrap,tsch_queue_get_unicast_packet_for_any
+    ifneq ($(PQCW_EPH_EB_GUARD),)
+      CFLAGS += -DPQCW_EPH_EB_GUARD=$(PQCW_EPH_EB_GUARD)
+    endif
+  endif
 else ifeq ($(PQCW_MAC),csma)
   MAKE_MAC = MAKE_MAC_CSMA
   CFLAGS += -DPQCW_TSCH=0
