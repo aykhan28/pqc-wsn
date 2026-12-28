@@ -2073,9 +2073,9 @@ failures 1516 → 402; 6LoWPAN buffer drops 1132 → 2150; unicast NOACK attempt
 
 **BURST 8 as the Phase 4.7b baseline.** In the 20-node storm (10 seeds) BURST 8 raises
 HSR from about 51 % to 94–100 % and shortens the time to success from about 800 s to
-about 190 s (KM median). Energy per node does not differ significantly from BURST 0
-(Section 15.4, `summary_I2_tests.csv`: (c) 56.6 → 46.3 mJ, (d) + admission 80.7 →
-54.8 mJ, p_Holm 0.13–0.64). In the 3-seed probe diagnosis runs time-source losses
+about 190 s (KM median). For energy per node, no statistically significant difference
+from BURST 0 was found (p_Holm = 0.13–0.64; Section 15.4, `summary_I2_tests.csv`:
+(c) 56.6 → 46.3 mJ, (d) + admission 80.7 → 54.8 mJ). In the 3-seed probe diagnosis runs time-source losses
 nearly disappear (434 → 16). A temporary-cell scheme therefore has to be compared with
 BURST 8, not with BURST 0. Its harm to neighbouring unicast cells is measurable: at most
 about 5 % of the unicast NOACKs in the diagnosis runs fall on a receiver whose Rx cell
