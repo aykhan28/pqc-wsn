@@ -1,6 +1,6 @@
 # Literature Matrix — Post-Quantum Cryptography for Wireless Sensor Networks
 
-Status: Phase 1 (literature analysis). Corpus: 4 papers (2025–2026).
+Status: Phase 1 (literature analysis), extended in Phase 4.8a (Section 5). Corpus: 4 papers (2025–2026), full text; Section 5: 7 further works, landing-page checks only.
 Method: full-text extraction (`scripts/extract_papers.py`), structured read-only
 pre-analysis, and manual verification of every number quoted below against the paper text.
 Values marked *"n.r."* are not reported in the paper.
@@ -88,3 +88,40 @@ papers report random seeds, confidence intervals, or publish artifacts.
 | G5 — RAM/ROM/stack and CPU-vs-radio energy breakdown missing; relative PQC cost on low-duty-cycle nodes unknown | P3, P1, P2 | #1, #3 |
 | G6 — Adaptive security-level switching not evaluated dynamically and open to downgrade/drain attacks | P3 (fixed levels only), P2 (no adversarial evaluation of adaptation) | #3 |
 | G7 — No multi-seed, artifact-backed reproducibility | All | #1, #2, #3 |
+
+## 5. Additional Related Work (Phase 4.8a)
+
+Added in Phase 4.8a. Unlike the corpus of Section 1, these entries were **not** read in
+full text: each was checked against its DOI / URL landing page or catalogue record, and
+the "Content" column restates only what that page says (title, abstract, metadata).
+"Verified" means the bibliographic data was confirmed on the publisher / registry page;
+anything that could not be confirmed is marked **not verified** and left without content.
+
+| ID | Reference | Venue / identifier | Verification | Content (from the landing page / abstract only) |
+|----|-----------|--------------------|--------------|-------------------------------------------------|
+| **R1** | H. Aydın — *Integrating LightSaber KEM into CoJP for Quantum-Resistant Key Distribution in 6TiSCH Networks* | The Black Sea Journal of Sciences 16(2), 527–557 (2026); DOI [10.31466/kfbd.1832635](https://doi.org/10.31466/kfbd.1832635) | Verified (DergiPark article page) | Replaces the PSK-based transport of the link-layer key K2 in CoJP (RFC 9031) by the lattice-based KEM LightSaber, with a context-bound derivation of the 128-bit AES-CCM key; PSK-based authentication is kept. Contiki-NG port, ARM Cortex-M3 board, Cooja with 30 nodes. The abstract reports notable processing / memory overhead that needs a temporary TSCH slot-duration extension (no numbers in the abstract). |
+| **R2a** | J. Señor, J. Portilla, M. Portela-García — *Performance Analysis of Postquantum Cryptographic Schemes for Securing Large-Scale Wireless Sensor Networks* | IEEE Transactions on Industrial Informatics 20(10), 12339–12349 (2024); DOI [10.1109/TII.2024.3423315](https://doi.org/10.1109/TII.2024.3423315) | Verified (DOI resolved to the article record) | Simulation-based study of PQC signatures and key exchange in large WSNs with dynamic node behaviour (scalability). |
+| **R2b** | J. Señor Sánchez — *Analysis and Evaluation of the Impact of Post-Quantum Cryptography at the Edge of IoT* (doctoral thesis) | Universidad Politécnica de Madrid (2024); record [oa.upm.es/81443](https://oa.upm.es/81443/), DOI 10.20868/UPM.thesis.81443 (as cited by R1) | **Partially verified**: title, author, year and institution from the UPM catalogue entry and a citation in R1; the repository page returned HTTP 403, the DOI itself was not resolved | Not filled (record not read). |
+| **R3** | L. Pocero Fraile, C. Koulamas, A. Fournaris, E. Haleplidis — *KEM-based Authentication for EDHOC*, `draft-ietf-lake-authkem-edhoc` | IETF LAKE WG Internet-Draft (‑01, 2026-09-28; replaces `draft-pocero-lake-authkem-edhoc`); [datatracker](https://datatracker.ietf.org/doc/draft-ietf-lake-authkem-edhoc/) | Verified (IETF datatracker) | New EDHOC authentication method in which both parties authenticate with KEMs. Work in progress, not an RFC. |
+| **R4** | D. Commey — *Post-Quantum Session Establishment for Matter over Thread: Message Size, Transport, and Protocol Options* | arXiv:2610.13026 (2026), DOI [10.48550/arXiv.2610.13026](https://doi.org/10.48550/arXiv.2610.13026); preprint, model and simulation study | Verified (arXiv abstract page) | A drop-in ML-KEM-768 / ML-DSA-44 CASE handshake grows from 1.6 kB to 22.8 kB; at 3–4 hops it takes 1.8–2.6× longer than selective-repeat block transfer; cached chains and pre-distributed ML-KEM authentication reduce it to 6.1 kB. |
+| **R4b** | D. Commey — consumer-electronics PQC article, Scientific Reports (2026), DOI 10.1038/s41598-026-62968-4 (from a search snippet) | — | **Not verified** (DOI landing page returned HTTP 404) | Not filled. |
+| **R5** | P. Thubert (Ed.) — *IPv6 over Low-Power Wireless Personal Area Network (6LoWPAN) Selective Fragment Recovery*, RFC 8931 | IETF Proposed Standard, November 2020; updates RFC 4944; [rfc-editor.org/info/rfc8931](https://www.rfc-editor.org/info/rfc8931) | Verified (RFC Editor) | Forwards individual fragments across a route-over mesh and recovers lost fragments end to end (recoverable fragments with acknowledgement bitmaps), with congestion control; builds on the fragment-forwarding framework of RFC 8930. |
+| **R6** | M. Abbasi, F. Cardoso, P. Váz, J. Silva, P. Martins — *A Practical Performance Benchmark of Post-Quantum Cryptography Across Heterogeneous Computing Environments* | Cryptography 9(2), 32 (2025); DOI [10.3390/cryptography9020032](https://doi.org/10.3390/cryptography9020032) | Verified (MDPI article page). Note: Martins is the last author; this is the 2025 PQC paper with a Martins author found, and its identity with the intended "Martins (2025)" is an assumption | Benchmarks Kyber, NTRU, BIKE, Dilithium and Falcon at NIST levels 1/3/5 on server, laptop and IoT-class hardware; up to 12× differences between algorithms on constrained devices; naive PQC in TLS 1.3 up to 7× larger handshakes. |
+| **R7** | A. S. A. Alghawli, A. Raza, A. S. Ahmed, S. H. Bakhit, M. Farman — *A coordinated post-quantum mesh and route-aware zero-trust framework for smart-grid IoT communication utilizing simulation and attack evaluation* | Frontiers in Human Dynamics 8 (2026), published 2026-09-03; DOI [10.3389/fhumd.2026.1924853](https://doi.org/10.3389/fhumd.2026.1924853) | Verified (Frontiers article page) | ML-KEM-1024 key establishment, ML-DSA-87 authentication, authenticated RPL routing and route-aware zero-trust validation; NS-3 (75 + 4 adversarial nodes, 30 seeded runs), Raspberry Pi crypto measurements, ProVerif analysis. |
+
+### 5.1 Positioning of this work against R1–R7
+
+- **PQ-Frag is not a new recovery principle.** It adapts the known idea of selective
+  fragment / block recovery (standardised for 6LoWPAN fragments in RFC 8931, R5; also
+  used as the "selective-repeat block transfer" comparison point in R4) to PQC handshake
+  messages: recovery operates on k-frame UDP blocks above 6LoWPAN, with a NACK bitmap
+  per handshake message (`docs/ARCHITECTURE.md` Section 2.4). The project does not
+  implement or measure RFC 8931 itself (out of scope, Section 2.6), so no comparison
+  with it is claimed.
+- **"Joining" differs from R1.** R1 changes the CoJP network-admission step (link-layer
+  key K2). This project's "joining" is the end-to-end session-key establishment after
+  network admission (`docs/ARCHITECTURE.md` Section 0); the two are complementary and
+  were not compared.
+- **KEM-based authentication** is also the subject of R3 (EDHOC) and, among other
+  options, R4 (Matter CASE). KEM-Auth (`docs/ARCHITECTURE.md` Section 1) is a separate
+  protocol design for WSNs; it does not implement either.
