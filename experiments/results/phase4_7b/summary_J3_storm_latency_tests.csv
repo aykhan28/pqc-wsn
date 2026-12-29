@@ -1,0 +1,17 @@
+fw_commit,system,mode,vs,test,stat_1,stat_0,p,cliffs_delta,p_holm
+a3de7ab,full_adaptive_adm,eph,b0,mwu_seed_median_successful,73997.8,98204.8,0.520523,-0.18,1
+a3de7ab,full_adaptive_adm,eph,b0,mwu_seed_rmst_session,534979,528458,0.791337,0.08,1
+a3de7ab,full_adaptive_adm,eph,b0,logrank_session,799502,644442,0.710244,,1
+a3de7ab,full_adaptive_adm,eph,b0,logrank_sched,1.1487e+06,1.1178e+06,0.563349,,1
+a3de7ab,full_adaptive_adm,eph,b8,mwu_seed_median_successful,73997.8,228506,0.0113297,-0.68,0.113297
+a3de7ab,full_adaptive_adm,eph,b8,mwu_seed_rmst_session,534979,317549,0.000329839,0.96,0.00362822
+a3de7ab,full_adaptive_adm,eph,b8,logrank_session,799502,232121,3.59939e-14,,4.6792e-13
+a3de7ab,full_adaptive_adm,eph,b8,logrank_sched,1.1487e+06,387096,3.88537e-33,,6.2166e-32
+a3de7ab,kem_auth_pqfrag,eph,b0,mwu_seed_median_successful,211216,314287,0.121225,-0.42,1
+a3de7ab,kem_auth_pqfrag,eph,b0,mwu_seed_rmst_session,568526,600935,0.73373,-0.1,1
+a3de7ab,kem_auth_pqfrag,eph,b0,logrank_session,685597,763297,0.974611,,1
+a3de7ab,kem_auth_pqfrag,eph,b0,logrank_sched,685597,763297,0.974611,,1
+a3de7ab,kem_auth_pqfrag,eph,b8,mwu_seed_median_successful,211216,151821,0.96985,-0.02,1
+a3de7ab,kem_auth_pqfrag,eph,b8,mwu_seed_rmst_session,568526,206827,0.000182672,1,0.00219206
+a3de7ab,kem_auth_pqfrag,eph,b8,logrank_session,685597,169152,8.4353e-33,,1.2653e-31
+a3de7ab,kem_auth_pqfrag,eph,b8,logrank_sched,685597,169152,8.4353e-33,,1.2653e-31

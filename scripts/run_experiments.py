@@ -148,6 +148,12 @@ J0_SYSTEMS = ["kem_auth_pqfrag", "full_adaptive"]
 J0_HOPS = [3, 5]
 J0_PRRS = [1.0, 0.85]
 J0_TAIL_S = 60  # chain: idle tail before the final tag z (leak check)
+# Phase 4.7b full matrix (J3): the J0 cells (chain 3 / 5 hops x RX 1.00 / 0.85 x
+# (c), (d) x b0 / b8 / eph; storm (c), (d) + admission x b0 / b8 / eph), seeds
+# 1-10, firmware of commit a3de7ab built with the J0 flag set (same probe and log
+# flags for b0, b8 and eph). The firmware commit is recorded at build time.
+J3_SEEDS = 10
+J3_COMMIT_FILE = "J3_fw_commit.txt"
 
 
 # --------------------------------------------------------------------------
@@ -256,9 +262,19 @@ def build_j0(log, tag="j0"):
 
 def build_firmware(fwset="base"):
     os.makedirs(FW_DIR, exist_ok=True)
-    if fwset in ("J0", "J1", "J2"):
+    if fwset in ("J0", "J1", "J2", "J3"):
+        if fwset == "J3":
+            dirty = subprocess.run(["git", "status", "--porcelain", "--", "src"], cwd=ROOT,
+                                   capture_output=True, text=True).stdout.strip()
+            if dirty:
+                sys.exit("J3 firmware must be built from a clean src/ tree")
         with open(os.path.join(ROOT, "logs", f"fw_build_{fwset}.log"), "w") as log:
             build_j0(log, fwset.lower())
+        if fwset == "J3":
+            head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT,
+                                  capture_output=True, text=True).stdout.strip()
+            with open(os.path.join(FW_DIR, J3_COMMIT_FILE), "w") as f:
+                f.write(head + "\n")
         return
     node = os.path.join(ROOT, "src", "node")
     log = open(os.path.join(ROOT, "logs", f"fw_build_{fwset}.log"), "w")
@@ -516,15 +532,17 @@ def matrix(exp, seeds):
         j = job(exp, "eph", "kem_auth_pqfrag", "tsch", 5, 0.85, 1, diag=1)
         j.update(fwsfx="_j1lsteph", burst=0, tail=J0_TAIL_S)
         jobs.append(j)
-    elif exp in ("J0", "J1", "J2"):
+    elif exp in ("J0", "J1", "J2", "J3"):
         fwt = exp.lower()
         for seed in seeds:
+            if exp == "J3" and seed > J3_SEEDS:
+                continue
             if exp == "J2" and seed in (2, 3):
                 # Section 2.6.8 item 1d: the failed J1 configuration
                 j = job(exp, "eph", "kem_auth_pqfrag", "tsch", 5, 0.85, seed, diag=1)
                 j.update(fwsfx="_j2eph", burst=0, tail=J0_TAIL_S)
                 jobs.append(j)
-            if seed != 1:
+            if seed != 1 and exp != "J3":
                 continue
             for mode in J0_MODES:
                 for hops in J0_HOPS:
@@ -890,7 +908,7 @@ def seed_range(s):
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("action", choices=["build", "run", "parse"])
-    p.add_argument("exp", nargs="?", choices=["A", "B", "C", "pilot", "Ddiag", "D", "D2", "E", "Areg", "A1152", "G", "Gdiag", "H", "Hdiag", "H47", "Hdiag47", "H47o", "F47", "E47", "Gdiag_all", "I1", "I2", "I1diag", "I2diag", "J0", "J1", "J1lst", "J2",
+    p.add_argument("exp", nargs="?", choices=["A", "B", "C", "pilot", "Ddiag", "D", "D2", "E", "Areg", "A1152", "G", "Gdiag", "H", "Hdiag", "H47", "Hdiag47", "H47o", "F47", "E47", "Gdiag_all", "I1", "I2", "I1diag", "I2diag", "J0", "J1", "J1lst", "J2", "J3",
                                             "F", "Fdiag"])
     p.add_argument("--fwset", default="base", help="firmware set to build: base, D, D2, F, Fdiag, G or H")
     p.add_argument("--seeds", default="1-20")
