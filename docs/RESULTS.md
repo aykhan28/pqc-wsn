@@ -2125,3 +2125,34 @@ metric, since burst mode doubles them in the diagnosis runs.
 I1 took 33 min of wall time with 2 workers. I2 was stopped once after 6 runs and
 resumed (the runner skips completed runs; the two interrupted runs were deleted and
 re-run from the start); the resumed part took 3.5 h. I2diag took 20 min with 2 workers.
+
+## 16. Phase 4.7b: Ephemeral TSCH Cells (Experiment J3)
+
+Full write-up: [PHASE4_7B_CLOSEOUT.md](PHASE4_7B_CLOSEOUT.md). Firmware `a3de7ab`,
+300/300 runs (240 chain: 3 / 5 hops × RX 1.00 / 0.85 × (c), (d) × BURST 0 / BURST 8 /
+ephemeral cells × 10 seeds; 60 storm: (c), (d) + admission × the same three modes ×
+10 seeds). Tables: `experiments/results/phase4_7b/summary_J3_*.csv`.
+
+- Chain: HSR 100 % in all 24 cells. Ephemeral cells vs. BURST 8: log-rank Holm
+  p < 0.05 in all eight cells. Ephemeral cells vs. BURST 0: faster in (c) 3 hops
+  RX 1.00, slower in (d) 5 hops RX 1.00 (43.4 s vs. 20.2 s median, Holm p = 0.0003
+  log-rank), no significant difference in the other cells.
+- Storm: ephemeral cells vs. BURST 0, Holm p = 1.0 in all 22 tests; BURST 8 above
+  ephemeral cells in HSR, PDR and TSCH stability.
+
+### 16.1 BURST 8 vs. BURST 0 (Phase 4.8a)
+
+The J3 Holm families contained only the ephemeral-cell contrasts. BURST 8 vs.
+BURST 0 was tested afterwards on the same J3 tables, with the same methods, in
+three separate Holm families (chain 48, storm network 14, storm latency 8 tests;
+`scripts/analyze_phase48a.py`, `experiments/results/phase4_8/J3_b8_vs_b0_tests.csv`;
+the ephemeral-cell families are unchanged). The comparison was not pre-specified.
+
+| Topology | Result (Holm-adjusted p) |
+|---|---|
+| Chain, RX 1.00 (4 cells) | BURST 8 slower: latency MWU 0.0080, log-rank ≤ 0.0002, RMST 0.0080 in every cell (median 2.4×–4.3× the BURST 0 value) |
+| Chain, RX 0.85 | (d) 5 hops: BURST 8 slower (latency 0.033, log-rank 0.0115); (c) 3 hops, (c) 5 hops, (d) 3 hops: no significant difference (latency 0.29–1.0) |
+| Chain, HSR | 100 % in all cells (Holm p = 1.0) |
+| Storm, (c) | BURST 8 higher HSR (100 % vs. 54.2 %, 0.0009), storm PDR (89.2 % vs. 45.2 %, 0.0020), recovery PDR (0.0034); fewer TSCH leaves (storm 0.0017, recovery 0.0105); RMST 0.0007, log-rank < 0.0001 |
+| Storm, (d) + admission | BURST 8 higher HSR (92.6 % vs. 54.7 %, 0.0020), storm PDR (94.2 % vs. 56.7 %, 0.0020); fewer TSCH leaves during the storm (0.0017); recovery PDR 0.054, recovery TSCH leaves 0.336; RMST 0.0013, log-rank < 0.0001 |
+| Storm, energy per node | no significant difference (0.063 (c), 0.336 (d)) |

@@ -21,7 +21,11 @@ seed-bootstrap CIs; time to success with failures censored at the 900 s deadline
 (Kaplan-Meier median, log-rank test, seed-level RMST with Mann-Whitney U).
 Tested contrasts: `eph`-`b0` and `eph`-`b8` in the same cell. Holm-Bonferroni
 per family: chain (96 tests), storm network metrics (28), storm latency (16).
-`b8`-`b0` was **not** tested in J3; statements about it below are descriptive.
+`b8`-`b0` was not part of these families. It was tested afterwards (Phase 4.8a,
+`scripts/analyze_phase48a.py`, no new runs) on the same J3 tables with the same
+methods, in three Holm families of its own (chain 48, storm network 14, storm
+latency 8 tests): `experiments/results/phase4_8/J3_b8_vs_b0_tests.csv`. The
+`eph` families and their p values are unchanged.
 
 Sources: `summary_J3_chain.csv`, `summary_J3_chain_tests.csv`,
 `summary_J3_storm.csv`, `summary_J3_storm_tests.csv`,
@@ -47,13 +51,32 @@ Median handshake latency in s (seed-bootstrap 95 % CI):
 | (d) | 5 | 1.00 | 20.2 (20.2-20.7) | 86.6 (85.4-90.6) | 43.4 (41.3-48.8) |
 | (d) | 5 | 0.85 | 60.6 (54.6-66.1) | 82.0 (71.6-92.9) | 61.0 (51.2-66.0) |
 
-### 1.1 BURST 8 vs. BURST 0 (descriptive)
+### 1.1 BURST 8 vs. BURST 0
 
 **In the chain, `b8` is slower than `b0` in all eight cells**: its median latency is
-higher in every cell (by 1.12x to 4.29x), with non-overlapping CIs in the four
+higher in every cell (by 1.12x to 4.28x), with non-overlapping CIs in the four
 RX 1.00 cells (e.g. (d) 5 hops: 86.6 s vs. 20.2 s). `b8` also has more relay
 6LoWPAN buffer drops than `b0` in every chain cell (mean per run, e.g. (d) 5 hops
-RX 1.00: 70.0 vs. 4.1). This contrast was not part of the J3 test families.
+RX 1.00: 70.0 vs. 4.1; not tested).
+
+Holm-adjusted p of `b8`-`b0` (Phase 4.8a family, chain, 48 tests):
+
+| System | Hops | RX | latency (MWU) | log-rank | RMST | Cliff's delta (lat) | e_total (MWU) |
+|---|---|---|---|---|---|---|---|
+| (c) | 3 | 1.00 | 0.0080 | 0.0002 | 0.0080 | +1.00 | 0.0080 |
+| (c) | 3 | 0.85 | 0.489 | 0.884 | 0.489 | +0.60 | 0.0152 |
+| (c) | 5 | 1.00 | 0.0080 | 0.0001 | 0.0080 | +1.00 | 0.0080 |
+| (c) | 5 | 0.85 | 1.0 | 1.0 | 1.0 | +0.28 | 1.0 |
+| (d) | 3 | 1.00 | 0.0080 | 0.0002 | 0.0080 | +1.00 | 0.0080 |
+| (d) | 3 | 0.85 | 0.294 | 0.201 | 0.294 | +0.66 | 0.0119 |
+| (d) | 5 | 1.00 | 0.0080 | 0.0001 | 0.0080 | +1.00 | 0.0080 |
+| (d) | 5 | 0.85 | 0.033 | 0.0115 | 0.033 | +0.86 | 0.051 |
+
+The latency difference is significant after Holm in the four RX 1.00 cells and in
+(d) 5 hops RX 0.85; in the other three RX 0.85 cells it is not. HSR: Holm p = 1.0
+in all cells (100 % everywhere). Handshake energy is higher with `b8` (Holm p <
+0.05 in six cells); the per-handshake duty cycle is lower with `b8` in the four
+RX 1.00 cells (Holm p = 0.0080, Cliff's delta -1.00) and not different at RX 0.85.
 
 ### 1.2 Ephemeral cells vs. BURST 8
 
@@ -125,7 +148,15 @@ storm run.
   (per-seed counts, not tested). Energy per node: no Holm-significant
   difference (0.68, 1.0).
 - `b8` had the highest relay 6LoWPAN buffer drops of the three modes in the storm
-  (317.9 and 502.4 per run).
+  (317.9 and 502.4 per run; not tested).
+- **`b8` vs. `b0`** (Phase 4.8a families; Holm p for (c) / (d) + admission): HSR
+  0.0009 / 0.0020; storm PDR 0.0020 / 0.0020; recovery PDR 0.0034 / 0.054;
+  parent-switch rate 0.0020 / 0.0020; TSCH leaves during the storm 0.0017 /
+  0.0017, during recovery 0.0105 / 0.336; energy per node 0.063 / 0.336. Latency:
+  seed RMST 0.0007 / 0.0013, log-rank (session and scheduled origin) < 0.0001 for
+  both; per-seed median of the successful handshakes 0.045 / 0.042, lower with
+  `b8` for (c) (pooled median 170.6 s vs. 299.2 s) and higher with `b8` for (d) +
+  admission (201.2 s vs. 80.9 s).
 
 ## 3. Known limitations
 
@@ -139,7 +170,9 @@ storm run.
    J2) that led to the `a3de7ab` design were run on seed 1 only (J2 also on seeds
    2-3 for the one failed J1 configuration, (c) 5 hops RX 0.85). Seed 1 (and seeds
    2-3 for that cell) of J3 is therefore not independent of the design choices.
-3. `b8`-`b0` was not part of the J3 Holm families (Section 1.1 is descriptive).
+3. `b8`-`b0` was tested after the J3 analysis (Phase 4.8a), in separate Holm
+   families on the same data; the comparison was not pre-specified with the
+   `eph` contrasts.
 4. Chain cells have one handshake per run (n = 10 per cell); chain HSR is 100 %
    everywhere and cannot separate the modes.
 
