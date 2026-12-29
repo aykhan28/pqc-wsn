@@ -28,6 +28,13 @@ Cortex-M4 NUCLEO-L4R5ZI at 24 MHz, zero wait states).
 
 - **Roles.** Every key establishment runs between an **initiator I** (the node joining or
   re-keying, typically an SN or a CH towards the BS) and a **responder R** (its CH or the BS).
+- **Terminology: "joining".** In this document "joining" means a node's first
+  **end-to-end session-key establishment** (KEM-Auth or the baseline handshake) with its
+  responder. It is not network admission: TSCH association, the RPL DODAG join and, in a
+  6TiSCH deployment, the Constrained Join Protocol (CoJP, RFC 9031) happen before it and
+  are outside this protocol. The experiments run the link layer without security
+  (Section 2.2) and without CoJP. Where `docs/RESULTS.md` says a node "joined", it means
+  TSCH/RPL network attachment (READY), not key establishment.
 - **Provisioning (deployment time, out-of-band, trusted).** Each node *X* holds a static
   ML-KEM key pair `(pk_X, sk_X)` at the **static level** `Ls` (default ML-KEM-512), the
   static public keys of its potential responders (CH set, BS), a 2-byte node ID, and
@@ -426,9 +433,12 @@ shared FIPS 202 (Keccak) code.
 
 ---
 
-### 2.6 Phase 4.7b, Stage 1: Fragmentation-Aware Ephemeral TSCH Cells (design)
+### 2.6 Phase 4.7b, Stage 1: Fragmentation-Aware Ephemeral TSCH Cells
 
-**Status: design only, not implemented.** Stage 1 covers PQ-Frag transfers only, i.e.
+**Status: implemented (Sections 2.6.6-2.6.8, final firmware `a3de7ab`) and evaluated in
+the 10-seed matrix J3 (`docs/PHASE4_7B_CLOSEOUT.md`, `docs/RESULTS.md` Section 16); not
+adopted as the default, BURST 8 remains the reference.** Stage 1 covers PQ-Frag
+transfers only, i.e.
 systems (c) and (d). RAW 6LoWPAN fragmentation of (a) / (b), SCHC ACK-on-Error and the
 RFC 8931 fragment-forwarding modes are out of scope for this stage.
 
@@ -603,9 +613,9 @@ path reads the existing 6-byte PQ-Frag header (`type`, `session_id`, `msg_id`,
     window has 8 slotframes, reset at every hop (re)confirmation; T_pace is recomputed at
     the start of every block. Contention losses in shared cells are not part of ĉ; they
     are covered by β.
-  - **β sensitivity.** β = 1.5 is a design default, not a tuned value. A sensitivity
-    sweep (β ∈ {1.0, 1.25, 1.5, 2.0}) is planned after the Stage 1 smoke test, as a
-    separate, approved experiment.
+  - **β sensitivity.** β = 1.5 is a design default, not a tuned value
+    (`EPH_BETA_X100 = 150`). The sensitivity sweep (β ∈ {1.0, 1.25, 1.5, 2.0}) has not
+    been run; J0-J3 all used β = 1.5.
   - Each relay forwards on up to n_E cells and receives on the cells its senders use, so
     its nominal outflow capacity matches its inflow; the source rate k / T_pace stays
     below both while the relay keeps ≥ n_E / β cells. Example: k = 2, ETX_1 = 1, ĉ = 0,
@@ -682,9 +692,9 @@ role, next hop)`, reference-counted per installed cell set. A record ends:
 - One-seed smoke test (no comparison): chain 3 and 5 hops × RX 1.00 / 0.85 and the 20-node
   storm, BURST 0 / BURST 8 / ephemeral cells, (c) and (d) + admission; checks: completion,
   leaks, counter consistency, unexpected behaviour.
-- The 10-seed matrix follows only after approval; its comparison baseline in the storm
-  is BURST 8 (Section 15.5 of `docs/RESULTS.md`), its main metrics include the relay
-  6LoWPAN buffer drops.
+- 10-seed matrix (run as J3 on `a3de7ab`, 300/300 runs; `docs/PHASE4_7B_CLOSEOUT.md`):
+  comparison baseline in the storm BURST 8 (Section 15.5 of `docs/RESULTS.md`), main
+  metrics include the relay 6LoWPAN buffer drops.
 
 #### 2.6.6 Stage 1 implementation
 
@@ -875,15 +885,40 @@ attempts are counted apart (`ls_eph_noack_tx`).
 Outputs: ephemeral level `Le ∈ {512, 768, 1024}`, PQ-Frag block span `k`, re-key interval
 `T_rk`.
 
-1. **Predict** the cost of one handshake per level:
-   `Ê_hs(Le, k) = E_cpu(Le) + ETX · N_frames(Le, k) · E_frame + E_feedback`,
-   with `N_frames` from 2.2 and expected retransmissions `≈ N_blocks · (1/q^k − 1) · k` for
-   per-frame success `q = 1/ETX`.
-2. **Choose `k`** minimizing `Ê_hs`. Larger blocks save headers but lose more per loss, so
-   `k` decreases as ETX grows.
+As implemented in `src/adaptive/controller.c` (`pqcw_ctrl_k`, `pqcw_ctrl_predict_uj`,
+`pqcw_ctrl_decide`):
+
+1. **Choose `k`** from a fixed ETX threshold table, before and independently of the
+   energy prediction:
+
+   | ETX (link-stats, ≥ 1) | `k` |
+   |---|---|
+   | < 1.5 | 4 |
+   | 1.5 – < 2.0 | 3 |
+   | 2.0 – < 3.0 | 2 |
+   | ≥ 3.0 | 1 |
+
+   If RSSI < −85 dBm (`rssi_weak_dbm`), `k` is lowered by one (minimum 1). `k` therefore
+   decreases as ETX grows.
+2. **Predict** the cost of one handshake per level with that `k`:
+   `Ê_hs(Le, k) = E_cpu(Le, Ls) + ETX · N_frames(Le, k) · E_frame`, where `E_cpu` covers
+   KEM key generation and decapsulation at `Le` and encapsulation and decapsulation at
+   the static level `Ls` (pqm4 cycles, Section 2.5), and
+   `N_frames = Σ_{m=1..3} ⌈len_m / bp(k)⌉ · k` over the three handshake messages
+   (`bp(k)` = block payload). There is no separate loss-recovery or feedback term; losses
+   enter only through the factor ETX. The duty-cycle estimate is
+   `DĈ_hs = ETX · N_frames · t_frame / T_rk`.
 3. **Choose `Le`**: the highest level `≤ L_target(Π)` such that
-   `Ê_hs / T_rk ≤ β · E_rem / T_life_target` and `DC + DĈ_hs ≤ DC_max(Π)`, clamped to
-   `Le ≥ L_floor(Π)`.
+   `Ê_hs ≤ β · (E_rem / T_life_rem) · T_rk` (`T_life_rem`: desired remaining lifetime) and `DC + DĈ_hs ≤ DC_max(Π)`, starting at
+   `T_rk = T_rk_min`; if even `L_floor(Π)` does not fit, `L_floor` is kept and `T_rk` is
+   stretched (at most `T_rk_max`) until the energy condition holds.
+
+**Document-code difference (Phase 4.8a).** Earlier versions of this section described an
+energy-based choice of `k` (minimising `Ê_hs` over `k` with a retransmission model
+`≈ N_blocks · (1/q^k − 1) · k`, `q = 1/ETX`, plus an `E_feedback` term). The controller
+never implemented that: it has always used the ETX threshold table above. This section
+was aligned to the code; the code was not changed. All Phase 4 results with system (d)
+were produced by the table-based `k`.
 4. **Hysteresis**: raise immediately; lower by one step only after `H` consecutive windows
    (default 3) favouring a lower level (the streak restarts after each step), never below
    `L_floor`.
@@ -1025,6 +1060,10 @@ the same transport as (a), to quantify the migration cost.
 
 ## 7. Phase 3 Implementation Status
 
+Historical snapshot at the end of Phase 3 (kept unchanged as a record; later results and
+test counts are in `docs/RESULTS.md`). The current unit-test suite has 4 binaries
+(`make -C tests run`).
+
 | Component | Location | Status |
 |---|---|---|
 | KEM-Auth + baseline SIGMA-I (ML-KEM + ML-DSA-44) state machines | `src/crypto/` | implemented; message sizes match Section 1.3 exactly |
@@ -1060,7 +1099,7 @@ Observations for Phase 4 (single seed, no loss: not a performance result):
   cells, whereas each RAW datagram is a 14-fragment train reassembled at every hop.
 - The adaptive controller selected level 1024 (`k` = 3 on CSMA, 4 on TSCH) because the
   energy budget allows it under the default policy.
-- On TSCH, node 4 joined the network only at t ≈ 355 s, after `T0` = 240 s; Phase 4 should
+- On TSCH, node 4 attached to the TSCH/RPL network only at t ≈ 355 s, after `T0` = 240 s; Phase 4 should
   use a later `T0` for TSCH. The Energest `CPU` state is always on for Cooja native motes and
   is not a metric; the calibrated `CRYPTO` state is.
 
