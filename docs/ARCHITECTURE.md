@@ -271,10 +271,11 @@ HMAC-SHA-256 confirmation tags.
   - `M2 HYB_RESP`: `hdr | n_R | ct_e | pk_xR | ct_I | tag_R`
   - `M3 HYB_FIN`: `hdr | tag_I`
 - **Shared-secret combiner and KDF.** The two ephemeral shared secrets (`ss_pq`, `ss_x`) are
-  combined into a single 32-byte hybrid ephemeral shared secret `ss_e` using the QSF hybrid
-  KEM combiner structure of `draft-irtf-cfrg-hybrid-kems` (instantiated for ML-KEM-768 +
-  X25519 as X-Wing in `draft-connolly-cfrg-xwing-kem`), here instantiated with ML-KEM-512 +
-  X25519 and a distinct 8-byte domain-separation label `"KAW1-HYB"`:
+  combined into a single 32-byte hybrid ephemeral shared secret `ss_e` using an X-Wing-style
+  but **non-standard** instantiation of the QSF combiner (`draft-irtf-cfrg-hybrid-kems`;
+  cf. `draft-connolly-cfrg-xwing-kem`, which defines X-Wing for ML-KEM-768 + X25519 with
+  label `\./^\`): here we pair ML-KEM-512 + X25519 with our own 8-byte domain-separation
+  label `"KAW1-HYB"`:
   ```
   ss_e = SHA3-256(ss_pq || ss_x || pk_xR || pk_xI || "KAW1-HYB")
   ```
@@ -282,7 +283,8 @@ HMAC-SHA-256 confirmation tags.
     shared secret `ss_x` (32 B), responder X25519 share `pk_xR` (32 B, acting as `ct_X`),
     initiator X25519 share `pk_xI` (32 B, acting as `pk_X`), and the 8-byte label
     `"KAW1-HYB"`. Placing the PQ secret before the classical secret matches both
-    `draft-irtf-cfrg-hybrid-kems` and RFC 10024 (formerly `draft-ietf-tls-ecdhe-mlkem`).
+    `draft-irtf-cfrg-hybrid-kems` and RFC 10024 (formerly `draft-ietf-tls-ecdhe-mlkem`,
+    `https://www.rfc-editor.org/rfc/rfc10024.txt`).
     `SHA3-256` reuses the FIPS 202 implementation already linked for ML-KEM-512.
   - *Protocol KDF and transcript hash:* `ss_e` enters the unchanged KEM-Auth HKDF-SHA-256
     schedule (RFC 5869, Section 1.4) with context label `"HYB1"`:
@@ -297,12 +299,15 @@ HMAC-SHA-256 confirmation tags.
     are **not** inputs to the standalone KEM combiner `ss_e` (which binds `pk_xR` and
     `pk_xI` directly while FIPS 203 binds `pk_e` and `ct_e` inside ML-KEM), and **are**
     included in every `HKDF-Expand` call and MAC tag (covering `pk_e`, `pk_xI`, `ct_R`,
-    `ct_e`, `pk_xR`, and `ct_I`), matching RFC 9954 (formerly `draft-ietf-tls-hybrid-design`)
+    `ct_e`, `pk_xR`, and `ct_I`), matching RFC 9954 (formerly `draft-ietf-tls-hybrid-design`,
+    `https://www.rfc-editor.org/rfc/rfc9954.txt`)
     and Section 1.4.
 - **Authentication.** Identical to KEM-Auth (Section 1.2): signatureless mutual
   authentication via pre-provisioned static ML-KEM-512 keys (`ct_R → ss_s` authenticates R
   via `tag_R`; `ct_I → ss_i` authenticates I via `tag_I`), with no signatures and identical
-  static key provisioning to systems (b)–(d). Security boundary: ephemeral confidentiality
+  static key provisioning to systems (b)–(d). The only difference between hybrid mode and
+  system (c) is the ephemeral X25519 share and combiner, deliberately chosen to isolate the
+  cost of hybrid key exchange. Security boundary: ephemeral confidentiality
   and PFS are PQ/T hybrid (secure if either ML-KEM-512 or X25519 holds), whereas mutual
   authentication relies solely on static ML-KEM-512 (hybridising static authentication via
   Ed25519 or pre-provisioned static X25519 keys is outside this baseline).
