@@ -359,9 +359,12 @@ classical frame counts (4 / 5) and 36 / 37 frames for hybrid.
     X25519 (`src/monocypher.c`) and RFC 8032 SHA-512 PureEdDSA (`src/optional/monocypher-ed25519.c`),
     small Cortex-M4 Flash and stack footprint, and ships its own test suite (`make test`:
     all tests OK, exit 0).
-  - *Provenance:* downloaded from `https://monocypher.org/download/monocypher-4.0.3.tar.gz`
-    (verified against official `monocypher-4.0.3.tar.gz.sha512`); dual-licensed **2-clause
-    BSD / CC0-1.0**.
+  - *Provenance and reproducibility:* downloaded from
+    `https://monocypher.org/download/monocypher-4.0.3.tar.gz` (verified against official
+    `monocypher-4.0.3.tar.gz.sha512`); dual-licensed **2-clause BSD / CC0-1.0**.
+    `third_party/` remains git-ignored per repository policy (`README.md`), and
+    `scripts/fetch_monocypher.sh` downloads Monocypher 4.0.3 from the official URL and
+    verifies the SHA-256 checksums of the archive and source files below.
   - *SHA-256 checksums:*
     - `monocypher-4.0.3.tar.gz`: `8cc9bc341a66249016db9bd70e9142d8d0aef9945973744b1ac05dbc55d8ee66`
     - `src/monocypher.c`: `57eb914fc88136119bd41655cccb8c250048bf54d470540625186f8ab16f64be`
@@ -372,7 +375,13 @@ classical frame counts (4 / 5) and 36 / 37 frames for hybrid.
   present in `third_party/pqclean` (commit `0586a82`); no second ML-KEM implementation is
   added. Verified against the full 100-vector PQClean NIST KAT (`sha256`
   `c70041a761e01cd6426fa60e9fd6a4412c2be817386c8d0f3334898082512782`, matching `META.yml`).
-- **`ENERGEST_TYPE_CRYPTO` calibration (quoted literature values, NOT local measurements):**
+- **`ENERGEST_TYPE_CRYPTO` calibration (quoted literature values, lower bound, NOT local measurements):**
+  - *Calibration rule and lower-bound interpretation:* `ENERGEST_TYPE_CRYPTO` uses quoted
+    Cortex-M4 cycle counts of **optimised Cortex-M4 assembly implementations** (`pqm4`
+    `m4fstack`/`m4f` for ML-KEM and ML-DSA-44; Fujii & Aranha for X25519 and Ed25519),
+    whereas the firmware itself compiles portable C (Monocypher 4.0.3 and PQClean `clean`).
+    The resulting `CRYPTO` energy is therefore a **lower bound** representing optimised
+    Cortex-M4 deployments; all four systems are calibrated under the same rule.
   - *ML-KEM-512/768/1024 (`m4fstack`) and ML-DSA-44 (`m4f`):* pqm4 commit `3d30868`,
     `https://github.com/mupq/pqm4/blob/3d30868/benchmarks.md`, Speed Evaluation lines 14, 17,
     20, 98; NUCLEO-L4R5ZI Cortex-M4 @ 24 MHz zero wait states, `arm-none-eabi-gcc 11.3.1`
@@ -394,23 +403,26 @@ classical frame counts (4 / 5) and 36 / 37 frames for hybrid.
     0-WS, re-measuring Lenngren's X25519: **563,310** cycles).
   - *Unverified source:* portable-C Monocypher 4.0.3 Cortex-M4 cycle counts could not be
     verified from a published primary table and were not measured on Cortex-M4 hardware.
-    All cycle counts in `pqc_cost.c` are literature citations of Cortex-M4 assembly
-    implementations (pqm4 for PQC, Fujii & Aranha for X25519/Ed25519).
 - **Cortex-M4 Flash / Static RAM / Peak Stack** (`scripts/m4_footprint_phase48b.py`,
   `arm-none-eabi-gcc 13.2.1 -mcpu=cortex-m4 -mthumb -mfloat-abi=soft -Os -fstack-usage
-  -fcallgraph-info=su`, `--gc-sections`, 0 warnings, 0 dynamic stack frames; full tables in
-  `experiments/results/phase4_8/m4_phase48b_systems.csv` and `m4_phase48b_components.csv`):
+  -fcallgraph-info=su`, `--gc-sections`, 0 warnings, 0 dynamic stack frames; full tables
+  with per-column provenance in `experiments/results/phase4_8/m4_phase48b_systems.csv` and
+  `m4_phase48b_components.csv`):
 
-| System | Backend | Flash (B) | Static RAM (B) | Peak stack (B) | Total RAM (B) |
-|---|---|---:|---:|---:|---:|
-| Classical (X25519 + Ed25519) | compiled C (`-Os`) | 38,959 | 14,784 | 2,112 | 16,896 |
-| Hybrid (X25519 + ML-KEM-512) | compiled C (`-Os`) | 34,163 | 20,870 | 10,288 | 31,158 |
-| Hybrid (X25519 + ML-KEM-512) | `pqm4 m4fstack` (quoted ML-KEM) | 43,973 | 20,870 | 2,764 | 23,634 |
-| (a) `baseline_sig` (ML-KEM-512 + ML-DSA-44) | compiled C (`-Os`) | 35,169 | 26,024 | 52,280 | 78,304 |
-| (a) `baseline_sig` (ML-KEM-512 + ML-DSA-44) | `pqm4 m4fstack` (quoted PQC) | 62,115 | 26,024 | 5,500 | 31,524 |
-| (c) `kem_auth_pqfrag` (ML-KEM-512) | compiled C (`-Os`) | 28,309 | 20,806 | 10,200 | 31,006 |
-| (c) `kem_auth_pqfrag` (ML-KEM-512) | `pqm4 m4fstack` (quoted ML-KEM) | 38,119 | 20,806 | 2,676 | 23,482 |
+| System | Backend | Flash (B) | Static RAM (B) | Peak stack (B) | Total RAM (B) | Provenance (Flash / RAM / Stack) |
+|---|---|---:|---:|---:|---:|---|
+| Classical (X25519 + Ed25519) | compiled C (`-Os`) | 38,959 | 14,784 | 2,112 | 16,896 | measured / measured / measured |
+| Hybrid (X25519 + ML-KEM-512) | compiled C (`-Os`) | 34,163 | 20,870 | 10,288 | 31,158 | measured / measured / measured |
+| Hybrid (X25519 + ML-KEM-512) | `pqm4 m4fstack` (sub.) | 43,973 | 20,870 | 2,764 | 23,634 | mixed (pqm4 `.text` quoted, not compiled) / measured / mixed (pqm4 stack quoted) |
+| (a) `baseline_sig` (ML-KEM-512 + ML-DSA-44) | compiled C (`-Os`) | 35,169 | 26,024 | 52,280 | 78,304 | measured / measured / measured |
+| (a) `baseline_sig` (ML-KEM-512 + ML-DSA-44) | `pqm4 m4fstack` (sub.) | 62,115 | 26,024 | 5,500 | 31,524 | mixed (pqm4 `.text` quoted, not compiled) / measured / mixed (pqm4 stack quoted) |
+| (c) `kem_auth_pqfrag` (ML-KEM-512) | compiled C (`-Os`) | 28,309 | 20,806 | 10,200 | 31,006 | measured / measured / measured |
+| (c) `kem_auth_pqfrag` (ML-KEM-512) | `pqm4 m4fstack` (sub.) | 38,119 | 20,806 | 2,676 | 23,482 | mixed (pqm4 `.text` quoted, not compiled) / measured / mixed (pqm4 stack quoted) |
 
+  The `pqm4 m4fstack` rows were **not** obtained by compiling `pqm4` sources locally; they
+  replace only the PQC scheme `.text` and leaf stack with the quoted values from
+  `third_party/pqm4/benchmarks.md` (commit `3d30868`), while all protocol/core/Monocypher
+  code, static RAM, and caller stack frames are measured from the locally linked ELF.
   Static RAM reflects the real unified `pqcw_hs_t` and `pqf_rx_t` structures (including the
   shared 3168 B `sk_e` slot and 4096 B reassembly buffer) plus per-system key and message
   buffers. All four systems have `peak_entry = pqcw_hs_input`.

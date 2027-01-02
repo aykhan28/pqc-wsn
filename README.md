@@ -71,6 +71,7 @@ git clone https://github.com/contiki-ng/contiki-ng.git third_party/contiki-ng
 git -C third_party/contiki-ng submodule update --init --recursive
 git clone https://github.com/PQClean/PQClean.git third_party/pqclean
 git clone https://github.com/mupq/pqm4.git third_party/pqm4
+scripts/fetch_monocypher.sh --test   # Monocypher 4.0.3 (SHA-256 verified) -> third_party/monocypher
 # Tamarin Prover 1.12.0 and Maude 3.5.1 release binaries are unpacked into
 # third_party/tamarin and third_party/maude; wrappers live in third_party/bin.
 ```

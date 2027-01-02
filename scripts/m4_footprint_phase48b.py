@@ -314,16 +314,21 @@ def build_system(sd, pqm4_stacks, pqm4_texts):
         system=sd["label"],
         backend="compiled_c (-Os)",
         flash=flash_total,
+        flash_source="measured (arm-none-eabi-gcc 13.2.1 -Os, linked ELF)",
         static_ram=sram_total,
+        static_ram_source="measured (arm-none-eabi-gcc 13.2.1 -Os, linked ELF)",
         peak_stack=peak_c,
+        peak_stack_source="measured (arm-none-eabi-gcc -fstack-usage/-fcallgraph-info=su)",
         peak_entry=where_c,
         ram_total=sram_total + peak_c,
+        pqm4_compiled_locally="n/a",
         warnings=warnings,
         dynamic_frames=",".join(sorted(dynamic)) or "none",
         elf_size_raw=re.sub(r"\s+", " ", size_out.strip()),
     )]
 
-    # 2) pqm4 m4fstack substitution for ML-KEM-512 / ML-DSA-44 (quoted from pqm4 benchmarks.md)
+    # 2) pqm4 m4fstack substitution for ML-KEM-512 / ML-DSA-44 (quoted from pqm4 benchmarks.md;
+    #    pqm4 assembly sources are NOT compiled in this repo).
     if sd["pqm4_prims"]:
         override = {}
         pflash = flash_total
@@ -342,10 +347,14 @@ def build_system(sd, pqm4_stacks, pqm4_texts):
             system=sd["label"],
             backend="pqm4_m4fstack (quoted)",
             flash=pflash,
+            flash_source="mixed: stack/core measured (-Os) + PQC .text quoted from pqm4 benchmarks.md (3d30868, NOT compiled locally)",
             static_ram=sram_total,
+            static_ram_source="measured (arm-none-eabi-gcc 13.2.1 -Os, linked ELF)",
             peak_stack=peak_m,
+            peak_stack_source="mixed: caller frames measured (-fstack-usage) + PQC leaf stack quoted from pqm4 benchmarks.md (3d30868, NOT compiled locally)",
             peak_entry=where_m,
             ram_total=sram_total + peak_m,
+            pqm4_compiled_locally="no",
             warnings=warnings,
             dynamic_frames=",".join(sorted(dynamic)) or "none",
             elf_size_raw="pqm4_sub",
