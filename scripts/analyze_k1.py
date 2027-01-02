@@ -12,21 +12,30 @@ Pre-specified contrasts (s1 vs s0):
   3. classical       vs baseline_sig     ((a))
   4. kem_auth_pqfrag vs baseline_sig     ((c) vs (a))
 
-Pre-specified Holm-Bonferroni families (declared before running K1):
-  - chain_csma    : 3 hops x 2 PRR x 4 contrasts x 6 metrics = 144 tests
+Pre-specified Holm-Bonferroni families:
+  - chain_csma    : 3 hops x 2 PRR x 4 contrasts x 5 valid metrics = 120 valid tests
                     (hsr Fisher, lat_ms MWU, e_total_net_mj MWU,
-                     e_total_with_listen_net_mj MWU, km_median_session_ms
-                     log-rank @ 300 s, rmst_session_ms MWU @ 300 s)
-  - chain_tsch_b0 : 3 hops x 2 PRR x 4 contrasts x 6 metrics = 144 tests
-                    (same 6 metrics, censored @ 900 s)
+                     km_median_session_ms log-rank @ 300 s, rmst_session_ms MWU @ 300 s).
+                    The 24 e_total_with_listen_net_mj tests are marked valid=False and
+                    excluded from chain_csma Holm because Contiki-NG CSMA keeps the radio
+                    permanently on (e_listen_net_mj == 0 after background subtraction in
+                    all 240/240 CSMA runs) and E_tot+L omits e_radio_rx_mj. The original
+                    144-test Holm values are preserved in column p_holm_all144.
+  - chain_tsch_b0 : 3 hops x 2 PRR x 4 contrasts x 6 valid metrics = 144 valid tests
+                    (same 5 metrics plus valid e_total_with_listen_net_mj, censored @ 900 s;
+                     p_holm == p_holm_all144).
   - storm_net     : 4 contrasts x 8 per-run metrics = 32 tests
                     (hsr, pdr_storm, pdr_cool, psw_rate, tsch_leave_storm,
                      tsch_leave_cool, e_per_node_net_mj,
                      e_per_node_with_listen_net_mj)
   - storm_latency : 4 contrasts x 3 latency/survival metrics = 12 tests
-                    (lat_med_successful_ms MWU on seed medians,
-                     rmst_session_ms MWU on seed RMST @ 900 s,
-                     km_median_session_ms log-rank @ 900 s)
+                    - rmst_session_ms (mwu_seed @ 900 s): PRIMARY latency measure
+                      (seed-level, matching Phase 4.7a Section 15.4.1).
+                    - lat_med_successful_ms (mwu_seed_median): SECONDARY (conditional
+                      on successful handshakes only; selection-biased when HSR < 100%).
+                    - km_median_session_ms (logrank @ 900 s): SUPPORTIVE ONLY (handshake-
+                      level log-rank ignores within-seed dependence across the 19
+                      handshakes per run).
 
 Writes (all under experiments/results/phase4_8/, every row with fw_commit):
   - summary_K1_chain.csv
@@ -175,10 +184,12 @@ def logrank(df1, df0, tcol="t_session_ms"):
     return float(stats.chi2.sf(z2, 1))
 
 
-def holm_adjust(df):
+def holm_adjust(df, out_col="p_holm", mask=None):
     df = df.copy()
     p = df["p"].values.astype(float)
     valid = ~np.isnan(p)
+    if mask is not None:
+        valid = valid & np.asarray(mask, dtype=bool)
     adj = np.full(len(p), np.nan)
     idx = np.where(valid)[0]
     m = len(idx)
@@ -189,7 +200,7 @@ def holm_adjust(df):
             val = min(1.0, (m - rank) * p[i])
             running = max(running, val)
             adj[i] = running
-    df["p_holm"] = adj
+    df[out_col] = adj
     return df
 
 
@@ -230,7 +241,18 @@ def analyze_chain(C, fw_commit):
                 e_listen_med_mj=round(ok["e_listen_net_mj"].median(), 4) if len(ok) else "",
                 e_crypto_med_mj=round(ok["e_crypto_mj"].median(), 4) if len(ok) else "",
                 e_total_med_mj=round(ok["e_total_net_mj"].median(), 4) if len(ok) else "",
-                e_total_with_listen_med_mj=round(ok["e_total_with_listen_net_mj"].median(), 4) if len(ok) else "",
+                e_total_with_listen_med_mj=(
+                    "" if mac == "csma"
+                    else (round(ok["e_total_with_listen_net_mj"].median(), 4) if len(ok) else "")
+                ),
+                e_total_with_listen_med_mj_unfiltered=(
+                    round(ok["e_total_with_listen_net_mj"].median(), 4) if len(ok) else ""
+                ),
+                e_total_with_listen_valid=(mac != "csma"),
+                e_total_with_listen_note=(
+                    "invalid: CSMA net e_listen=0 and E_tot+L excludes e_radio_rx"
+                    if mac == "csma" else "valid"
+                ),
             ))
 
         fam = "chain_csma" if mac == "csma" else "chain_tsch_b0"
@@ -246,35 +268,49 @@ def analyze_chain(C, fw_commit):
             test_rows.append(dict(base, metric="hsr", test="fisher",
                                   value_1=100.0 * k1 / len(g1), ci_lo_1=l1, ci_hi_1=h1,
                                   value_0=100.0 * k0 / len(g0), ci_lo_0=l0, ci_hi_0=h0,
-                                  p=p_hsr, cliffs_delta=np.nan))
+                                  p=p_hsr, cliffs_delta=np.nan,
+                                  valid=True, validity_note="valid"))
             ok1, ok0 = g1[g1["success"] == 1], g0[g0["success"] == 1]
             for m in ("lat_ms", "e_total_net_mj", "e_total_with_listen_net_mj"):
                 p, cd = mwu(ok1[m], ok0[m])
                 c1 = boot_ci_1d(ok1[m].values, np.median) if m == "lat_ms" else (np.nan, np.nan)
                 c0 = boot_ci_1d(ok0[m].values, np.median) if m == "lat_ms" else (np.nan, np.nan)
+                is_valid = not (mac == "csma" and m == "e_total_with_listen_net_mj")
+                vnote = (
+                    "valid" if is_valid
+                    else "invalid: CSMA net e_listen=0 and E_tot+L excludes e_radio_rx; excluded from chain_csma Holm"
+                )
                 test_rows.append(dict(base, metric=m, test="mwu",
                                       value_1=ok1[m].median() if len(ok1) else np.nan,
                                       ci_lo_1=c1[0], ci_hi_1=c1[1],
                                       value_0=ok0[m].median() if len(ok0) else np.nan,
                                       ci_lo_0=c0[0], ci_hi_0=c0[1],
-                                      p=p, cliffs_delta=cd))
+                                      p=p, cliffs_delta=cd,
+                                      valid=is_valid, validity_note=vnote))
             km1 = km_median_with_ci(g1)
             km0 = km_median_with_ci(g0)
             test_rows.append(dict(base, metric="km_median_session_ms", test="logrank",
                                   value_1=km1[0], ci_lo_1=km1[1], ci_hi_1=km1[2],
                                   value_0=km0[0], ci_lo_0=km0[1], ci_hi_0=km0[2],
-                                  p=logrank(g1, g0), cliffs_delta=np.nan))
+                                  p=logrank(g1, g0), cliffs_delta=np.nan,
+                                  valid=True, validity_note="valid"))
             r1 = g1.groupby("seed")["t_session_ms"].mean()
             r0 = g0.groupby("seed")["t_session_ms"].mean()
             p_r, cd_r = mwu(r1, r0)
             test_rows.append(dict(base, metric="rmst_session_ms", test="mwu_seed",
                                   value_1=r1.mean(), ci_lo_1=np.nan, ci_hi_1=np.nan,
                                   value_0=r0.mean(), ci_lo_0=np.nan, ci_hi_0=np.nan,
-                                  p=p_r, cliffs_delta=cd_r))
+                                  p=p_r, cliffs_delta=cd_r,
+                                  valid=True, validity_note="valid"))
 
     S = pd.DataFrame(sum_rows)
     T = pd.DataFrame(test_rows)
-    parts = [holm_adjust(T[T["family"] == fam]) for fam in ("chain_csma", "chain_tsch_b0")]
+    parts = []
+    for fam in ("chain_csma", "chain_tsch_b0"):
+        sub = T[T["family"] == fam]
+        sub = holm_adjust(sub, out_col="p_holm_all144")
+        sub = holm_adjust(sub, out_col="p_holm", mask=sub["valid"].values)
+        parts.append(sub)
     return S, pd.concat(parts, ignore_index=True)
 
 
@@ -339,6 +375,7 @@ def analyze_storm(R, H, fw_commit):
             net_rows.append(dict(
                 fw_commit=fw_commit, family="storm_net", topology="storm20_tsch_b8",
                 sys_1=s1, sys_0=s0, metric=m, test="mwu_run",
+                inference_role="primary_network",
                 n_1=len(x1), n_0=len(x0),
                 value_1=x1[m].mean(), ci_lo_1=c1[0], ci_hi_1=c1[1],
                 value_0=x0[m].mean(), ci_lo_0=c0[0], ci_hi_0=c0[1],
@@ -353,6 +390,7 @@ def analyze_storm(R, H, fw_commit):
         lat_rows.append(dict(
             fw_commit=fw_commit, family="storm_latency", topology="storm20_tsch_b8",
             sys_1=s1, sys_0=s0, metric="lat_med_successful_ms", test="mwu_seed_median",
+            inference_role="secondary_successful_only",
             n_1=len(d1), n_0=len(d0),
             value_1=ok1["lat_ms"].median() if len(ok1) else np.nan, ci_lo_1=c1[0], ci_hi_1=c1[1],
             value_0=ok0["lat_ms"].median() if len(ok0) else np.nan, ci_lo_0=c0[0], ci_hi_0=c0[1],
@@ -364,6 +402,7 @@ def analyze_storm(R, H, fw_commit):
         lat_rows.append(dict(
             fw_commit=fw_commit, family="storm_latency", topology="storm20_tsch_b8",
             sys_1=s1, sys_0=s0, metric="rmst_session_ms", test="mwu_seed",
+            inference_role="primary_latency_seed_rmst",
             n_1=len(d1), n_0=len(d0),
             value_1=r1.mean(), ci_lo_1=np.nan, ci_hi_1=np.nan,
             value_0=r0.mean(), ci_lo_0=np.nan, ci_hi_0=np.nan,
@@ -374,6 +413,7 @@ def analyze_storm(R, H, fw_commit):
         lat_rows.append(dict(
             fw_commit=fw_commit, family="storm_latency", topology="storm20_tsch_b8",
             sys_1=s1, sys_0=s0, metric="km_median_session_ms", test="logrank",
+            inference_role="supportive_handshake_logrank_ignores_within_seed_dependence",
             n_1=len(d1), n_0=len(d0),
             value_1=km1[0], ci_lo_1=km1[1], ci_hi_1=km1[2],
             value_0=km0[0], ci_lo_0=km0[1], ci_hi_0=km0[2],
@@ -404,8 +444,8 @@ def main():
         p = os.path.join(OUT, name)
         df.to_csv(p, index=False, float_format="%.6g")
         print(f"wrote {os.path.relpath(p, ROOT)} ({len(df)} rows)")
-    print("Holm family sizes:",
-          ct.groupby("family").size().to_dict(),
+    print("Holm family sizes (valid / total):",
+          ct.groupby("family")["valid"].agg(["sum", "count"]).to_dict("index"),
           st.groupby("family").size().to_dict())
 
 

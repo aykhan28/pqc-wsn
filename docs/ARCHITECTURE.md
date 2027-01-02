@@ -445,7 +445,18 @@ classical frame counts (4 / 5) and 36 / 37 frames for hybrid.
     traffic (consistent with Phases 4–4.7b).
   - `e_total_with_listen_net_mj`: `e_radio_tx_mj + e_listen_net_mj + e_crypto_mj` (includes
     radio TX, full RX/idle listening via `ENERGEST_TYPE_LISTEN`, and calibrated CRYPTO,
-    without double-counting `e_radio_rx_mj`).
+    without double-counting `e_radio_rx_mj`). **Valid on duty-cycled TSCH only; invalid on
+    CSMA.** In Contiki-NG, `csma.c:init()` (`third_party/contiki-ng/os/net/mac/csma/csma.c:186`)
+    calls `on()` → `NETSTACK_RADIO.on()` (`csma.c:142`) once at boot and never turns the
+    radio off. In `cooja-radio.c` (`third_party/contiki-ng/arch/platform/cooja/dev/cooja-radio.c:170,250,283`),
+    `radio_on()` starts `ENERGEST_TYPE_LISTEN` and `radio_transmit()` switches `LISTEN` →
+    `TRANSMIT` → `LISTEN`, so `Δe_tx_us + Δe_listen_us = Δt` (measured `duty_pct` =
+    99.90–100.00 % across all 240 K1 CSMA runs). Because TX airtime rises during the
+    handshake relative to warm-up, `Δe_listen_us` is lower than the warm-up baseline rate
+    and `net_cost()` (`scripts/run_experiments.py:826`) clamps `max(0.0, delta - bg)` to
+    `0.0` in all 240/240 CSMA runs. Consequently `e_total_with_listen_net_mj` omits
+    `e_radio_rx_mj` on CSMA and is marked invalid and excluded from the `chain_csma` Holm
+    family (`summary_K1_chain.csv`, `summary_K1_chain_tests.csv`).
 
 ---
 

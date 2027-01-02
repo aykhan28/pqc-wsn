@@ -2181,3 +2181,292 @@ while PQC RAW systems (`(a)`, `(b)`) keep the full-datagram `S->tx.block_payload
   messages compute the queue gate and RTO from the actual message length
   (`min(S->tx.len, S->tx.block_payload)`) so they can transmit under stock
   `QUEUEBUF_CONF_NUM = 8`.
+
+## 17. Phase 4.8b: Classical and Hybrid Baselines (Experiment K1)
+
+### 17.1 Setup, Run Inventory, and Statistical Design
+
+- **Systems compared (4):** `classical` (X25519 + Ed25519 SIGMA-I, 277 B total, `PQF_MODE_RAW`,
+  Monocypher 4.0.3), `hybrid` (X25519 + ML-KEM-512 within KEM-Auth, 3,253 B total,
+  PQ-Frag fixed `k = 2`), `(c) kem_auth_pqfrag` (ML-KEM-512, 3,189 B total, PQ-Frag fixed
+  `k = 2`), and `(a) baseline_sig` (ML-KEM-512 + ML-DSA-44 SIGMA-I, 5,863 B total,
+  `PQF_MODE_RAW`, 1,152 B datagrams). Design and wire layout: [ARCHITECTURE.md](ARCHITECTURE.md)
+  Section 1.7.
+- **Firmware and verification:** firmware commit `abc0804` (12/12 Cooja images built with
+  0 compiler warnings; `make -C tests run` passes with 0 warnings under
+  `-Wall -Wextra -Wpedantic -Werror`, including RFC 7748 X25519, RFC 8032 Ed25519, and
+  100-vector ML-KEM-512 NIST KAT).
+- **Run inventory:** 520/520 Cooja runs completed (0 failures; 161.4 min wall time with 2
+  workers; `scripts/run_k1.py`, `scripts/analyze_k1.py`):
+  - **Chain (480 runs):** 1 / 3 / 5 hops × RX 1.00 / 0.85 × CSMA and TSCH B0 × 4 systems ×
+    10 seeds (`experiments/results/phase4_8/K1_chain_runs.csv`, `summary_K1_chain.csv`,
+    `summary_K1_chain_tests.csv`).
+  - **Storm (40 runs, 760 handshakes):** 20-node RPL mesh, TSCH B8, RX 0.90, 600 s
+    cool-down × 4 systems × 10 seeds = 190 handshakes/system
+    (`experiments/results/phase4_8/K1_storm_runs.csv`, `K1_storm_handshakes.csv`,
+    `summary_K1_storm.csv`, `summary_K1_storm_tests.csv`).
+- **Cortex-M4 footprint** (`experiments/results/phase4_8/m4_phase48b_systems.csv`,
+  `arm-none-eabi-gcc 13.2.1 -mcpu=cortex-m4 -mthumb -mfloat-abi=soft -Os -fstack-usage`):
+  compiled C (`-Os`, locally measured) Flash / static RAM / peak stack: `classical`
+  38,959 / 14,784 / 2,112 B; `hybrid` 34,163 / 20,870 / 10,288 B; `(c)` 28,309 / 20,806 /
+  10,200 B; `(a)` 35,169 / 26,024 / 52,280 B. With quoted `pqm4 m4fstack` `.text`/stack
+  substitutions (not compiled locally): `hybrid` 43,973 / 20,870 / 2,764 B; `(c)`
+  38,119 / 20,806 / 2,676 B; `(a)` 62,115 / 26,024 / 5,500 B.
+- **Pre-specified contrasts (4):** `hybrid` vs. `classical`, `hybrid` vs. `(c)`,
+  `classical` vs. `(a)`, and `(c)` vs. `(a)`.
+- **Holm-Bonferroni families (4):**
+  1. `chain_csma` (**120 valid tests**): 3 hops × 2 PRR × 4 contrasts × 5 valid metrics
+     (`hsr` Fisher + Wilson 95 % CI, `lat_ms` MWU, `e_total_net_mj` MWU,
+     `km_median_session_ms` log-rank @ 300 s, `rmst_session_ms` seed MWU @ 300 s). The 24
+     `e_total_with_listen_net_mj` tests are marked `valid = False` and excluded from
+     `chain_csma` Holm (see CSMA `E_listen` note below); original 144-test Holm values are
+     preserved in `p_holm_all144`.
+  2. `chain_tsch_b0` (**144 valid tests**): the same 5 metrics plus valid
+     `e_total_with_listen_net_mj` (censored @ 900 s; `p_holm == p_holm_all144`).
+  3. `storm_net` (**32 tests**): 4 contrasts × 8 per-run MWU metrics (`hsr_pct` pooled
+     Wilson 95 % CI, `pdr_storm`, `pdr_cool`, `psw_rate`, `tsch_leave_storm`,
+     `tsch_leave_cool`, `e_per_node_net_mj`, `e_per_node_with_listen_net_mj`; `n = 10`
+     runs/system).
+  4. `storm_latency` (**12 tests**): 4 contrasts × 3 latency/survival metrics (`n = 190`
+     handshakes / 10 seeds per system):
+     - **Primary latency measure:** seed-level RMST up to 900 s (`rmst_session_ms`,
+       `mwu_seed`, `n = 10` seeds/system), matching Phase 4.7a (Section 15.4.1).
+     - **Secondary:** median latency of successful handshakes only (`lat_med_successful_ms`,
+       `mwu_seed_median` + seed-bootstrap 95 % CI; conditional on success and subject to
+       selection bias when HSR < 100 %).
+     - **Supportive only:** handshake-level log-rank (`km_median_session_ms`, censored @
+       900 s) treats the 19 handshakes within a run as independent and ignores within-seed
+       dependence, so its p-values are supportive rather than primary.
+- **Why CSMA `e_listen_net_mj = 0` and CSMA `e_total_with_listen_net_mj` is invalid
+  (verified from Contiki-NG code):**
+  `csma.c:init()` (`third_party/contiki-ng/os/net/mac/csma/csma.c:186`) calls `on()` →
+  `NETSTACK_RADIO.on()` (`csma.c:142`) once at boot and never calls `off()`. In
+  `cooja-radio.c` (`third_party/contiki-ng/arch/platform/cooja/dev/cooja-radio.c:170,250,283`),
+  `radio_on()` turns on `ENERGEST_TYPE_LISTEN`, and `radio_transmit()` switches
+  `ENERGEST_SWITCH(ENERGEST_TYPE_LISTEN, ENERGEST_TYPE_TRANSMIT)` before TX and switches
+  back after TX. Thus `Δe_tx_us + Δe_listen_us = Δt` at every node (measured `duty_pct` =
+  99.90–100.00 % across all 240/240 CSMA runs). Because TX airtime during the handshake
+  exceeds the idle warm-up TX rate, `Δe_listen_us` during the handshake is lower than the
+  warm-up baseline rate, and `net_cost()` (`scripts/run_experiments.py:826`) clamps
+  `max(0.0, delta - bg)` to `0.0` in all 240/240 CSMA runs. Because
+  `e_total_with_listen_net_mj = e_radio_tx_mj + e_listen_net_mj + e_crypto_mj` replaces
+  `e_radio_rx_mj` with `e_listen_net_mj`, on CSMA it omits `e_radio_rx_mj` completely
+  (`E_tot+L < E_tot`). It is therefore marked invalid in `summary_K1_chain.csv` and
+  excluded from `chain_csma` Holm.
+
+### 17.2 Chain Results (480 Runs, 10 Seeds/Cell)
+
+HSR is **100.0 % (10/10, Wilson 95 % CI 72.25–100.0 %)** in all 48 cells (all Fisher
+`p = 1.0`, `p_holm = 1.0`). `E_crypto*` is the quoted Cortex-M4 assembly lower bound
+(`classical` 1.1174 mJ, `hybrid` 1.0141 mJ, `(c)` 0.4471 mJ, `(a)` 1.8664 mJ).
+
+**CSMA** (`summary_K1_chain.csv`; `E_tot+L` invalid on CSMA and omitted):
+
+| Hops | PRR | System | Median lat. (ms) [95 % CI] | p95 (ms) | RMST (ms) | TX B (med) | TX frames (med) | E_radio (mJ) | E_crypto* (mJ) | E_tot (mJ) |
+|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1.00 | `classical` | 235.0 [204.0, 282.5] | 323.8 | 245.6 | 584.4 | 8.0 | 0.7976 | 1.1174 | 1.9150 |
+| 1 | 1.00 | `hybrid` | 1384.0 [1330.0, 1456.5] | 1492.0 | 1387.5 | 5062.8 | 49.7 | 5.7220 | 1.0141 | 6.7362 |
+| 1 | 1.00 | `(c)` | 1343.5 [1287.0, 1424.5] | 1460.0 | 1345.9 | 4999.7 | 49.7 | 5.6654 | 0.4471 | 6.1125 |
+| 1 | 1.00 | `(a)` | 2213.0 [2117.5, 2290.0] | 2319.9 | 2207.0 | 8614.9 | 75.6 | 7.6338 | 1.8664 | 9.5002 |
+| 1 | 0.85 | `classical` | 278.0 [252.0, 290.0] | 307.0 | 274.8 | 583.8 | 7.9 | 0.8640 | 1.1174 | 1.9814 |
+| 1 | 0.85 | `hybrid` | 1866.0 [1720.0, 1935.0] | 1994.1 | 1832.6 | 5054.2 | 49.6 | 7.0648 | 1.0141 | 8.0789 |
+| 1 | 0.85 | `(c)` | 1830.0 [1689.0, 1897.0] | 1969.2 | 1795.2 | 4990.9 | 49.6 | 7.0006 | 0.4471 | 7.4476 |
+| 1 | 0.85 | `(a)` | 2909.0 [2676.0, 2993.0] | 3143.9 | 2866.4 | 8601.7 | 75.4 | 9.7691 | 1.8664 | 11.6354 |
+| 3 | 1.00 | `classical` | 605.0 [563.0, 675.0] | 692.1 | 612.7 | 2051.4 | 23.8 | 2.6640 | 1.1174 | 3.7814 |
+| 3 | 1.00 | `hybrid` | 3341.0 [3074.0, 4583.0] | 4624.2 | 3686.7 | 17631.4 | 161.9 | 20.9470 | 1.0141 | 21.9612 |
+| 3 | 1.00 | `(c)` | 3323.5 [3091.0, 3462.0] | 3495.1 | 3275.9 | 17421.2 | 159.7 | 21.4546 | 0.4471 | 21.9018 |
+| 3 | 1.00 | `(a)` | 5213.0 [5150.0, 6635.0] | 12446.9 | 6574.2 | 26430.6 | 229.8 | 25.1101 | 1.8664 | 26.9764 |
+| 3 | 0.85 | `classical` | 755.0 [725.0, 826.0] | 906.5 | 781.0 | 2013.0 | 23.2 | 3.3830 | 1.1174 | 4.5004 |
+| 3 | 0.85 | `hybrid` | 4674.5 [4282.5, 5510.0] | 5610.4 | 4793.6 | 17524.8 | 160.2 | 27.7240 | 1.0141 | 28.7382 |
+| 3 | 0.85 | `(c)` | 4461.0 [4110.0, 4756.0] | 4960.3 | 4461.2 | 17605.0 | 161.6 | 27.8909 | 0.4471 | 28.3380 |
+| 3 | 0.85 | `(a)` | 7119.0 [6898.0, 8839.0] | 10538.2 | 7714.6 | 26440.1 | 229.8 | 32.6029 | 1.8664 | 34.4693 |
+| 5 | 1.00 | `classical` | 1103.5 [1059.0, 1128.0] | 1160.0 | 1097.4 | 3813.4 | 43.7 | 4.8271 | 1.1174 | 5.9445 |
+| 5 | 1.00 | `hybrid` | 7572.0 [6589.0, 8065.0] | 9223.9 | 7519.2 | 33638.0 | 334.6 | 41.5094 | 1.0141 | 42.5236 |
+| 5 | 1.00 | `(c)` | 6784.5 [5406.0, 7455.0] | 7522.4 | 6499.0 | 32948.1 | 326.3 | 41.0736 | 0.4471 | 41.5207 |
+| 5 | 1.00 | `(a)` | 10920.5 [9675.5, 11407.0] | 14195.1 | 11010.2 | 68834.1 | 591.3 | 74.3468 | 1.8664 | 76.2131 |
+| 5 | 0.85 | `classical` | 1300.5 [1230.5, 1520.0] | 1554.3 | 1351.6 | 3803.4 | 43.6 | 6.2286 | 1.1174 | 7.3460 |
+| 5 | 0.85 | `hybrid` | 8796.0 [7556.0, 10369.0] | 10932.7 | 9014.9 | 34013.7 | 339.0 | 57.0615 | 1.0141 | 58.0756 |
+| 5 | 0.85 | `(c)` | 8195.5 [7324.5, 9690.0] | 9987.7 | 8453.1 | 32721.2 | 322.3 | 54.9837 | 0.4471 | 55.4308 |
+| 5 | 0.85 | `(a)` | 14865.0 [13683.0, 16022.5] | 17887.6 | 15118.9 | 72564.7 | 622.4 | 99.8134 | 1.8664 | 101.6800 |
+
+**TSCH B0** (`summary_K1_chain.csv`; both `E_tot` and `E_tot+L` valid):
+
+| Hops | PRR | System | Median lat. (ms) [95 % CI] | p95 (ms) | RMST (ms) | TX B (med) | TX frames (med) | E_radio (mJ) | E_listen (mJ) | E_crypto* (mJ) | E_tot (mJ) | E_tot+L (mJ) |
+|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1.00 | `classical` | 991.0 [956.5, 1029.0] | 1041.2 | 990.8 | 576.2 | 7.9 | 0.4950 | 0.1457 | 1.1174 | 1.6124 | 1.5888 |
+| 1 | 1.00 | `hybrid` | 8131.0 [8096.5, 8178.5] | 8361.8 | 8164.8 | 4986.9 | 48.9 | 3.8110 | 1.3966 | 1.0141 | 4.8252 | 5.0977 |
+| 1 | 1.00 | `(c)` | 8131.0 [8096.5, 8173.0] | 8361.8 | 8164.8 | 4922.9 | 48.9 | 3.7532 | 1.3684 | 0.4471 | 4.2004 | 4.4729 |
+| 1 | 1.00 | `(a)` | 12571.0 [12489.0, 12736.5] | 12884.0 | 12601.8 | 8565.8 | 75.0 | 4.7989 | 2.5220 | 1.8664 | 6.6653 | 8.9160 |
+| 1 | 0.85 | `classical` | 1288.5 [964.0, 1593.5] | 2430.7 | 1420.8 | 575.0 | 7.8 | 0.5392 | 0.1870 | 1.1174 | 1.6566 | 1.6670 |
+| 1 | 0.85 | `hybrid` | 13663.0 [12771.0, 15836.5] | 17970.8 | 14306.8 | 4971.0 | 48.4 | 4.5401 | 1.7457 | 1.0141 | 5.5542 | 6.1394 |
+| 1 | 0.85 | `(c)` | 13663.0 [12636.5, 15536.0] | 17970.8 | 14306.8 | 4907.0 | 48.4 | 4.4750 | 1.7104 | 0.4471 | 4.9221 | 5.5002 |
+| 1 | 0.85 | `(a)` | 23246.0 [20336.0, 26069.0] | 28996.2 | 23520.8 | 8469.0 | 74.0 | 6.1167 | 3.2142 | 1.8664 | 7.9831 | 10.9562 |
+| 3 | 1.00 | `classical` | 2360.0 [2299.5, 2427.0] | 2473.8 | 2365.8 | 2025.1 | 23.6 | 1.7683 | 0.6102 | 1.1174 | 2.8857 | 2.8711 |
+| 3 | 1.00 | `hybrid` | 9538.0 [9455.0, 9593.0] | 9798.4 | 9556.8 | 16578.4 | 149.8 | 12.8907 | 4.8684 | 1.0141 | 13.9048 | 14.7240 |
+| 3 | 1.00 | `(c)` | 9538.0 [9455.0, 9602.5] | 9798.4 | 9556.8 | 16356.4 | 148.8 | 12.7359 | 4.7864 | 0.4471 | 13.1830 | 13.9648 |
+| 3 | 1.00 | `(a)` | 24328.0 [24229.5, 24527.0] | 24840.1 | 24397.8 | 26369.5 | 229.1 | 14.7949 | 7.9591 | 1.8664 | 16.6613 | 23.8062 |
+| 3 | 0.85 | `classical` | 4104.5 [3424.0, 5792.5] | 6800.2 | 4567.8 | 1977.0 | 22.8 | 2.1211 | 0.6921 | 1.1174 | 3.2385 | 3.3106 |
+| 3 | 0.85 | `hybrid` | 27730.5 [21151.0, 32142.5] | 34045.8 | 27024.8 | 17124.1 | 155.4 | 16.6818 | 6.2650 | 1.0141 | 17.6960 | 20.1932 |
+| 3 | 0.85 | `(c)` | 21782.0 [19493.0, 29475.0] | 34855.5 | 24321.8 | 16482.5 | 150.0 | 16.1195 | 6.1051 | 0.4471 | 16.5666 | 18.5879 |
+| 3 | 0.85 | `(a)` | 45415.0 [41105.0, 53526.0] | 56154.2 | 46812.8 | 26066.1 | 226.0 | 19.9482 | 9.8696 | 1.8664 | 21.8146 | 30.9286 |
+| 5 | 1.00 | `classical` | 4425.0 [4398.5, 4448.5] | 4525.4 | 4434.8 | 3837.1 | 44.0 | 3.1939 | 1.0035 | 1.1174 | 4.3112 | 4.1711 |
+| 5 | 1.00 | `hybrid` | 15314.0 [15278.5, 15729.5] | 16204.3 | 15535.8 | 31183.6 | 309.6 | 22.3479 | 8.5774 | 1.0141 | 23.3620 | 26.3476 |
+| 5 | 1.00 | `(c)` | 15144.0 [15112.5, 15559.5] | 15847.4 | 15331.8 | 30627.0 | 301.8 | 22.2170 | 8.4851 | 0.4471 | 22.6640 | 25.3543 |
+| 5 | 1.00 | `(a)` | 36029.0 [35952.5, 36208.5] | 36385.2 | 36071.8 | 44421.4 | 381.7 | 25.1901 | 13.2614 | 1.8664 | 27.0564 | 38.4227 |
+| 5 | 0.85 | `classical` | 9238.0 [7501.0, 12269.0] | 13865.9 | 9846.8 | 4138.1 | 46.4 | 4.7386 | 1.7280 | 1.1174 | 5.8560 | 6.5540 |
+| 5 | 0.85 | `hybrid` | 40153.0 [33609.0, 50062.3] | 63355.7 | 43489.8 | 32972.4 | 327.2 | 30.1515 | 11.9428 | 1.0141 | 31.1656 | 37.1300 |
+| 5 | 0.85 | `(c)` | 44236.5 [39064.5, 48698.0] | 56876.9 | 44526.8 | 34667.6 | 343.8 | 31.1112 | 12.3630 | 0.4471 | 31.5583 | 38.0423 |
+| 5 | 0.85 | `(a)` | 99175.0 [92058.0, 108328.0] | 138893.0 | 102480.0 | 61548.0 | 524.4 | 48.2059 | 24.4245 | 1.8664 | 50.0723 | 72.7608 |
+
+### 17.3 20-Node TSCH B8 Storm Results (40 Runs, 190 Handshakes/System)
+
+`summary_K1_storm.csv` (RX 0.90, 600 s cool-down, 10 seeds/system).
+
+| System | HSR % [Wilson 95 % CI] (OK/N) | RMST @ 900 s (ms) *(primary)* | Med. lat. succ. (ms) [95 % CI] *(sec.)* | p95 succ. (ms) [95 % CI] | KM med. (ms) [95 % CI] *(supp.)* | PDR storm / cool (%) | `psw_rate` | TSCH leaves storm / cool | TX B (mean) | TX frames (mean) | E/node net (mJ) | E/node +listen (mJ) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `classical` | 100.00 [98.02, 100.00] (190/190) | 22,753 | 9,589 [6,363, 14,797] | 99,125 [73,844, 113,000] | 9,520 [6,363, 14,797] | 99.24 / 99.89 | 0.0356 | 0.0 / 0.0 | 51,871 | 585.4 | 3.99 | 4.55 |
+| `hybrid` | 97.37 [93.99, 98.87] (185/190) | 304,766 | 267,578 [248,583, 313,447] | 679,912 [500,370, 830,278] | 271,617 [250,088, 319,441] | 89.66 / 99.76 | 0.2337 | 0.4 / 0.2 | 1,047,320 | 10,218.0 | 51.73 | 76.79 |
+| `(c)` | 100.00 [98.02, 100.00] (190/190) | 241,575 | 196,101 [169,627, 225,908] | 612,410 [454,904, 716,606] | 195,800 [165,153, 224,997] | 88.46 / 99.70 | 0.2673 | 0.6 / 0.2 | 940,219 | 9,157.4 | 46.32 | 70.91 |
+| `(a)` | 83.16 [77.19, 87.81] (158/190) | 510,339 | 425,268 [375,337, 507,246] | 786,211 [747,793, 829,214] | 487,163 [420,938, 613,639] | 95.68 / 99.74 | 0.2556 | 0.8 / 0.0 | 1,876,210 | 16,261.0 | 72.86 | 142.63 |
+
+Network-total storm energy means (`E_radio` / `E_listen` / `E_crypto*`, mJ): `classical`
+58.53 / 26.64 / 21.27; `hybrid` 1008.68 / 741.22 / 25.85; `(c)` 915.63 / 717.92 / 10.72;
+`(a)` 1412.45 / 1507.87 / 44.72.
+
+### 17.4 Pairwise Contrasts (Holm-Adjusted)
+
+Full tables: `summary_K1_chain_tests.csv` (`chain_csma` = 120 valid tests; `chain_tsch_b0`
+= 144 valid tests) and `summary_K1_storm_tests.csv` (`storm_net` = 32 tests;
+`storm_latency` = 12 tests).
+
+#### 17.4.1 `hybrid` vs. `classical`
+
+- **Chain CSMA (6 cells):** HSR 100 % vs. 100 % (`p_holm = 1.0`). In all 6/6 cells,
+  `hybrid` has higher latency (5.5×–6.9× median: 1,384–8,796 ms vs. 235–1,301 ms), higher
+  RMST, and higher `E_tot` (3.5×–7.9×: 6.74–58.08 mJ vs. 1.92–7.35 mJ): `lat_ms`, `E_tot`,
+  `rmst` all `p_holm = 0.0185`, `δ = +1.00`; log-rank `p_holm = 0.000356`.
+- **Chain TSCH B0 (6 cells):** HSR 100 % vs. 100 % (`p_holm = 1.0`). In all 6/6 cells,
+  `hybrid` has higher latency (3.5×–10.6× median: 8,131–40,153 ms vs. 991–9,238 ms),
+  higher `E_tot` (3.0×–5.5×: 4.83–31.17 mJ vs. 1.61–5.86 mJ), and higher `E_tot+L`
+  (3.2×–6.3×: 5.10–37.13 mJ vs. 1.59–6.55 mJ): `lat_ms`, `E_tot`, `E_tot+L`, `rmst` all
+  `p_holm = 0.0228`, `δ = +1.00`; log-rank `p_holm = 0.000427` (5/6 cells) and `0.000449`
+  (h5 p100).
+- **Storm (20-node TSCH B8):**
+  - Network (`storm_net`): HSR 97.37 % (185/190) vs. 100.00 % (190/190), `p = 0.168`,
+    `p_holm = 1.0`, `δ = −0.20`; storm PDR 89.66 % vs. 99.24 %, `p_holm = 0.00422`,
+    `δ = −1.00`; cool-down PDR 99.76 % vs. 99.89 %, `p_holm = 1.0`; `psw_rate` 0.2337 vs.
+    0.0356, `p_holm = 0.00596`, `δ = +0.98`; TSCH leaves storm 0.4 vs. 0.0 (`p_holm = 1.0`),
+    cool 0.2 vs. 0.0 (`p_holm = 1.0`); E/node net 51.73 vs. 3.99 mJ (`p_holm = 0.00566`,
+    `δ = +1.00`); E/node +listen 76.79 vs. 4.55 mJ (`p_holm = 0.00566`, `δ = +1.00`).
+  - Latency (`storm_latency`): **primary seed RMST** 304,766 vs. 22,753 ms
+    (`p_holm = 0.00164`, `δ = +1.00`); secondary successful-only median 267,578 vs.
+    9,589 ms (`p_holm = 0.00164`, `δ = +1.00`); supportive log-rank KM median 271,617 vs.
+    9,520 ms (`p_holm = 8.89e-71`).
+
+#### 17.4.2 `hybrid` vs. `(c) kem_auth_pqfrag`
+
+- **Chain CSMA (6 cells):** HSR 100 % vs. 100 % (`p_holm = 1.0`). No latency, RMST, or
+  log-rank difference is significant in any cell (`lat_ms` and `rmst` `p_holm = 1.0` in
+  6/6 cells; log-rank `p_holm = 0.948` at h5 p100 and `1.0` in 5/6 cells). `E_tot` is
+  higher for `hybrid` at 1 hop (`p100`: 6.74 vs. 6.11 mJ, `p_holm = 0.0185`, `δ = +1.00`;
+  `p85`: 8.08 vs. 7.45 mJ, `p_holm = 0.0274`, `δ = +0.92`) and not significant at 3 or 5
+  hops (`p_holm = 1.0`, `δ = +0.22` to `+0.46`).
+- **Chain TSCH B0 (6 cells):** HSR 100 % vs. 100 % (`p_holm = 1.0`). No latency, RMST, or
+  log-rank difference is significant in any cell (`p_holm = 1.0` in 6/6 cells; identical
+  medians at h1 p100, h1 p85, and h3 p100). `E_tot` is higher for `hybrid` at h1 p100
+  (4.83 vs. 4.20 mJ), h1 p85 (5.55 vs. 4.92 mJ), h3 p100 (13.90 vs. 13.18 mJ), and h5 p100
+  (23.36 vs. 22.66 mJ; all four `p_holm = 0.0228`, `δ = +1.00`), and not significant at
+  h3 p85 (`p_holm = 1.0`, `δ = +0.60`) or h5 p85 (`p_holm = 1.0`, `δ = +0.14`). `E_tot+L`
+  is significant at h1 p100, h3 p100, and h5 p100 (`p_holm = 0.0228`, `δ = +1.00`) and not
+  significant at h1 p85 (`p_holm = 0.0618`, `δ = +0.86`), h3 p85 (`p_holm = 1.0`), or
+  h5 p85 (`p_holm = 1.0`).
+- **Storm (20-node TSCH B8):**
+  - Network (`storm_net`): none of the 8 metrics is significant (`p_holm = 1.0` for all 8):
+    HSR 97.37 % (185/190) vs. 100.00 % (190/190) (`p = 0.168`, `δ = −0.20`), storm PDR
+    89.66 % vs. 88.46 % (`p = 0.678`, `δ = +0.12`), cool PDR 99.76 % vs. 99.70 %
+    (`p = 0.834`), `psw_rate` 0.2337 vs. 0.2673 (`p = 0.678`), TSCH leaves storm 0.4 vs.
+    0.6 (`p = 0.842`), cool 0.2 vs. 0.2 (`p = 1.0`), E/node net 51.73 vs. 46.32 mJ
+    (`p = 0.427`, `δ = +0.22`), E/node +listen 76.79 vs. 70.91 mJ (`p = 0.307`, `δ = +0.28`).
+  - Latency (`storm_latency`): **primary seed RMST** 304,766 vs. 241,575 ms is **not
+    significant** (`p = 0.186`, `p_holm = 0.186`, `δ = +0.36`); secondary successful-only
+    median 267,578 vs. 196,101 ms is not significant (`p = 0.0890`, `p_holm = 0.178`,
+    `δ = +0.46`). Only the supportive handshake-level log-rank (which ignores within-seed
+    dependence) gives KM median 271,617 vs. 195,800 ms (`p = 0.00164`, `p_holm = 0.00492`).
+
+#### 17.4.3 `classical` vs. `(a) baseline_sig`
+
+- **Chain CSMA (6 cells):** HSR 100 % vs. 100 % (`p_holm = 1.0`). In all 6/6 cells,
+  `classical` has lower latency (8.6×–11.4× lower median: 235–1,301 ms vs. 2,213–14,865 ms),
+  lower RMST, and lower `E_tot` (5.0×–13.8× lower: 1.92–7.35 mJ vs. 9.50–101.68 mJ):
+  `lat_ms`, `E_tot`, `rmst` all `p_holm = 0.0185`, `δ = −1.00`; log-rank
+  `p_holm = 0.000356`.
+- **Chain TSCH B0 (6 cells):** HSR 100 % vs. 100 % (`p_holm = 1.0`). In all 6/6 cells,
+  `classical` has lower latency (8.1×–18.0× lower median: 991–9,238 ms vs.
+  12,571–99,175 ms), lower `E_tot` (4.1×–8.6× lower: 1.61–5.86 mJ vs. 6.67–50.07 mJ), and
+  lower `E_tot+L` (5.6×–11.1× lower: 1.59–6.55 mJ vs. 8.92–72.76 mJ): `lat_ms`, `E_tot`,
+  `E_tot+L`, `rmst` all `p_holm = 0.0228`, `δ = −1.00`; log-rank `p_holm = 0.000427`
+  (5/6 cells) and `0.000449` (h5 p100).
+- **Storm (20-node TSCH B8):**
+  - Network (`storm_net`): HSR 100.00 % (190/190) vs. 83.16 % (158/190),
+    `p_holm = 0.00596`, `δ = +0.90`; storm PDR 99.24 % vs. 95.68 %, `p_holm = 0.0164`,
+    `δ = +0.88`; cool PDR 99.89 % vs. 99.74 % (`p_holm = 1.0`); `psw_rate` 0.0356 vs.
+    0.2556 (`p_holm = 0.00713`, `δ = −0.96`); TSCH leaves storm 0.0 vs. 0.8
+    (`p_holm = 0.638`), cool 0.0 vs. 0.0 (`p_holm = 1.0`); E/node net 3.99 vs. 72.86 mJ
+    (`p_holm = 0.00566`, `δ = −1.00`); E/node +listen 4.55 vs. 142.63 mJ
+    (`p_holm = 0.00566`, `δ = −1.00`).
+  - Latency (`storm_latency`): **primary seed RMST** 22,753 vs. 510,339 ms
+    (`p_holm = 0.00164`, `δ = −1.00`); secondary successful-only median 9,589 vs.
+    425,268 ms (`p_holm = 0.00164`, `δ = −1.00`); supportive log-rank KM median 9,520 vs.
+    487,163 ms (`p_holm = 6.55e-94`).
+
+#### 17.4.4 `(c) kem_auth_pqfrag` vs. `(a) baseline_sig`
+
+- **Chain CSMA (6 cells):** HSR 100 % vs. 100 % (`p_holm = 1.0`). In all 6/6 cells, `(c)`
+  has lower latency (1,344–8,196 ms vs. 2,213–14,865 ms), lower RMST, and lower `E_tot`
+  (6.11–55.43 mJ vs. 9.50–101.68 mJ): `lat_ms`, `E_tot`, `rmst` all `p_holm = 0.0185`,
+  `δ = −1.00`; log-rank `p_holm = 0.000356` (5/6 cells) and `0.000466` (h1 p100).
+- **Chain TSCH B0 (6 cells):** HSR 100 % vs. 100 % (`p_holm = 1.0`). In all 6/6 cells,
+  `(c)` has lower latency (8,131–44,237 ms vs. 12,571–99,175 ms), lower `E_tot`
+  (4.20–31.56 mJ vs. 6.67–50.07 mJ), and lower `E_tot+L` (4.47–38.04 mJ vs.
+  8.92–72.76 mJ): `lat_ms`, `E_tot`, `E_tot+L`, `rmst` all `p_holm = 0.0228`, `δ = −1.00`;
+  log-rank `p_holm = 0.000427` (5/6 cells) and `0.000449` (h3 p100).
+- **Storm (20-node TSCH B8):**
+  - Network (`storm_net`): HSR 100.00 % (190/190) vs. 83.16 % (158/190),
+    `p_holm = 0.00596`, `δ = +0.90`; **storm PDR 88.46 % vs. 95.68 %** (`(c)` lower,
+    `p_holm = 0.00759`, `δ = −0.96`; cause not measured — see Section 17.5); cool PDR
+    99.70 % vs. 99.74 % (`p_holm = 1.0`); `psw_rate` 0.2673 vs. 0.2556 (`p_holm = 1.0`);
+    TSCH leaves storm 0.6 vs. 0.8 (`p_holm = 1.0`), cool 0.2 vs. 0.0 (`p_holm = 1.0`);
+    E/node net 46.32 vs. 72.86 mJ (`p_holm = 0.0440`, `δ = −0.82`); E/node +listen
+    70.91 vs. 142.63 mJ (`p_holm = 0.00967`, `δ = −0.94`).
+  - Latency (`storm_latency`): **primary seed RMST** 241,575 vs. 510,339 ms
+    (`p_holm = 0.00164`, `δ = −0.98`); secondary successful-only median 196,101 vs.
+    425,268 ms (`p_holm = 0.00176`, `δ = −0.94`); supportive log-rank KM median 195,800 vs.
+    487,163 ms (`p_holm = 5.35e-26`).
+
+### 17.5 Limitations (Phase 4.8b K1)
+
+1. **`CRYPTO` energy is a quoted lower bound:** `ENERGEST_TYPE_CRYPTO` uses quoted
+   Cortex-M4 assembly cycle counts (`pqm4` `m4fstack`/`m4f` commit `3d30868` and Fujii &
+   Aranha, LATINCRYPT 2017 Table 2), whereas the Cooja firmware compiles portable C
+   (Monocypher 4.0.3 and PQClean `clean`). `E_crypto`, `E_tot`, and `E_tot+L` therefore
+   represent a lower bound for optimised Cortex-M4 deployments; all four systems are
+   calibrated under the same rule.
+2. **`(a) baseline_sig` storm HSR sensitivity to M1 RTO:** as recorded in Section 16.2,
+   `(a)`'s 20-node TSCH B8 storm HSR is sensitive to the M1 RTO (seed 1: 16/19 vs. 8/19).
+   In K1, `(a)` runs with the prior-phase full-datagram RTO rule (`S->tx.block_payload`),
+   whereas `classical` RAW messages compute the queue gate and RTO from actual message
+   length (`min(S->tx.len, S->tx.block_payload)`).
+3. **Lower storm background PDR for `(c)` than for `(a)` (open question):** in the 20-node
+   TSCH B8 storm, `(c)` achieves 88.46 % storm background PDR vs. 95.68 % for `(a)`
+   (`p_holm = 0.00759`, `δ = −0.96`). No queue or RPL diagnosis run was executed for `(a)`
+   vs. `(c)` under TSCH B8, so the cause of this PDR difference was not measured and
+   remains an open question.
+4. **Hybrid static authentication is ML-KEM-512 only:** `hybrid` combines X25519 and
+   ML-KEM-512 for ephemeral key exchange (hybrid confidentiality and PFS), whereas mutual
+   authentication relies solely on pre-provisioned static ML-KEM-512 keys (no hybrid
+   static Ed25519 or static X25519 authentication).
+5. **CSMA `E_listen` and `E_tot+L`:** on always-on CSMA (`duty_pct` 99.90–100.00 %),
+   background subtraction clamps net `e_listen_net_mj` to 0 in all 240/240 CSMA runs, so
+   `e_total_with_listen_net_mj` omits `e_radio_rx_mj` and is invalid on CSMA (marked
+   `valid = False` and excluded from `chain_csma` Holm; original 144-test `p_holm` kept in
+   `p_holm_all144`).
