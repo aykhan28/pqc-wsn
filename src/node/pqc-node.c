@@ -407,11 +407,13 @@ static uint16_t adm_gate(const char *what) {
 /* Transport                                                            */
 /* ------------------------------------------------------------------ */
 static uint8_t frames_per_block(void) {
+  uint16_t pay;
   if(PQCW_CFG_SELECTIVE) {
     return k_span;
   }
-  /* RAW: fragments of a full datagram */
-  return (uint8_t)(1u + (S->tx.block_payload + PQF_HDR_LEN + 8u + 95u) / 96u);
+  /* RAW: fragments of the actual datagram (capped at block_payload). */
+  pay = S->tx.msg_len < S->tx.block_payload ? S->tx.msg_len : S->tx.block_payload;
+  return (uint8_t)(1u + (pay + PQF_HDR_LEN + 8u + 95u) / 96u);
 }
 
 static void udp_out(const uint8_t *buf, size_t len) {
@@ -745,6 +747,11 @@ static int start_session(int fresh) {
   return r;
 }
 
+static int is_init_msg(uint8_t type) {
+  return type == PQCW_T_KA_INIT || type == PQCW_T_SIG_INIT ||
+         type == PQCW_T_CLS_INIT || type == PQCW_T_HYB_INIT;
+}
+
 static void process_message(void) {
   const uint8_t *m = pqf_rx_msg(&S->rx, &msg_in_len);
   pqcw_hdr_t h;
@@ -758,14 +765,14 @@ static void process_message(void) {
     return;
   }
   if(PQCW_RESP_SLOTS > 1 && is_responder() && S->hs.state == PQCW_ST_IDLE &&
-     h.type != PQCW_T_KA_INIT && h.type != PQCW_T_SIG_INIT) {
+     !is_init_msg(h.type)) {
     /* Late duplicate of a finished session whose slot was already released:
        nothing to resume, release the new slot again. */
     ignored_in++;
     S->done_at = clock_time() + 1;
     return;
   }
-  if(is_responder() && (h.type == PQCW_T_KA_INIT || h.type == PQCW_T_SIG_INIT)) {
+  if(is_responder() && is_init_msg(h.type)) {
     if(!pqcw_rl_allow(&rl, pqcw_get16(msg_in + PQCW_HDR_LEN), (uint32_t)clock_seconds())) {
       printf("PQCW_RL id=%u dropped INIT\n", node_id);
       return;
