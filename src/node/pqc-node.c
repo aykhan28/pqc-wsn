@@ -412,7 +412,7 @@ static uint8_t frames_per_block(void) {
     return k_span;
   }
   /* RAW: fragments of the actual datagram (capped at block_payload). */
-  pay = S->tx.msg_len < S->tx.block_payload ? S->tx.msg_len : S->tx.block_payload;
+  pay = S->tx.len < S->tx.block_payload ? S->tx.len : S->tx.block_payload;
   return (uint8_t)(1u + (pay + PQF_HDR_LEN + 8u + 95u) / 96u);
 }
 
