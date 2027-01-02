@@ -1,0 +1,12 @@
+k1_group,runs,ref_source,ref_n,ref_mean_s,ref_min_s,ref_max_s,est_1worker_min,est_2workers_min
+chain_1hop_csma (RX 100/85 x 4 sys x 10 seeds),80,logs/run_A1152.status (csma h1; not in J3),80,9.2,4.1,18.8,12.3,6.2
+chain_3hop_csma (RX 100/85 x 4 sys x 10 seeds),80,logs/run_A1152.status (csma h3; not in J3),80,8.8,5.0,17.8,11.7,5.8
+chain_5hop_csma (RX 100/85 x 4 sys x 10 seeds),80,logs/run_A.status (csma h5; not in J3),160,12.4,6.8,30.9,16.6,8.3
+chain_1hop_tsch_b0 (RX 100/85 x 4 sys x 10 seeds),80,logs/run_A1152.status (tsch h1; not in J3),80,12.0,5.6,24.9,16.0,8.0
+chain_3hop_tsch_b0_rx100 (4 sys x 10 seeds),40,logs/run_J3__tsch_h.status (b0 tsch h3 p100),20,16.2,8.0,30.4,10.8,5.4
+chain_3hop_tsch_b0_rx85 (4 sys x 10 seeds),40,logs/run_J3__tsch_h.status (b0 tsch h3 p85),20,18.5,9.1,41.3,12.3,6.2
+chain_5hop_tsch_b0_rx100 (4 sys x 10 seeds),40,logs/run_J3__tsch_h.status (b0 tsch h5 p100),20,36.6,19.1,61.5,24.4,12.2
+chain_5hop_tsch_b0_rx85 (4 sys x 10 seeds),40,logs/run_J3__tsch_h.status (b0 tsch h5 p85),20,37.7,19.4,66.8,25.1,12.6
+storm_20node_tsch_b8 (4 sys x 10 seeds) [J3 (c) b8],40,logs/run_J3_storm_.status (kem_auth_pqfrag b8),10,604.3,428.9,728.0,402.9,201.4
+"TOTAL_K1 (chain 480 + storm 40, storm=J3 (c) b8 mean)",520,J3 (tsch h3/h5 & storm b8) + A/A1152 (csma & tsch h1),490,,,,532.1,266.1
+"SENSITIVITY_TOTAL_K1 (storm=J3 all b8 mean, incl. (d)+adm)",520,"logs/run_J3_storm_.status (all b8, n=20)",20,691.3,428.9,970.7,590.3,295.1
