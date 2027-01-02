@@ -2470,3 +2470,19 @@ Full tables: `summary_K1_chain_tests.csv` (`chain_csma` = 120 valid tests; `chai
    `e_total_with_listen_net_mj` omits `e_radio_rx_mj` and is invalid on CSMA (marked
    `valid = False` and excluded from `chain_csma` Holm; original 144-test `p_holm` kept in
    `p_holm_all144`).
+6. **Per-node `max(0.0, delta - bg)` clamping audit on K1 TSCH runs:** re-parsing all 280
+   K1 TSCH logs (`K1_tsch_clamping_audit.csv`, `K1_tsch_unclamped_runs.csv`) shows that
+   per-node clamping affects **2/240 TSCH chain runs** (`baseline_sig` `e_rx` only: 3/240
+   node observations, clipped node values −0.0766 to −0.0268 mJ, run diffs −0.1034 and
+   −0.0334 mJ; 0/60 runs affected for `classical`, `hybrid`, `(c)`, and 0/240 for `e_tx`
+   and `e_listen`; `h5 p85 baseline_sig` median `E_tot` 50.0723 → 50.0206 mJ) and **34/40
+   TSCH storm runs** (primarily `e_rx`: `classical` 10/10 runs, `hybrid` 7/10, `(c)` 7/10,
+   `(a)` 10/10; `e_tx`: `classical` 5/10, `hybrid` 1/10, `(c)` 1/10, `(a)` 0/10;
+   `e_listen`: `classical` 5/10, all PQC systems 0/10). Recomputing `E_tot` and `E_tot+L`
+   without clamping (`summary_K1_chain.csv`, `summary_K1_storm.csv`, preserving all
+   original columns) shifts storm mean `E/node net` by −0.08 to −0.69 mJ (`classical`
+   3.99 → 3.91, `hybrid` 51.73 → 51.44, `(c)` 46.32 → 46.20, `(a)` 72.86 → 72.17 mJ) and
+   `E/node +listen` by 0.00 to −0.02 mJ (`classical` 4.55 → 4.53, `hybrid` 76.79 → 76.77,
+   `(c)` 70.91 → 70.91, `(a)` 142.63 → 142.63 mJ). Every MWU `p`, Cliff's `δ`, and
+   `p_holm` in `chain_tsch_b0` (144/144) and `storm_net` (32/32) is unchanged
+   (`p_holm_unclamped == p_holm` in 0/288 chain and 0/44 storm changes).
