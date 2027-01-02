@@ -426,6 +426,26 @@ classical frame counts (4 / 5) and 36 / 37 frames for hybrid.
   Static RAM reflects the real unified `pqcw_hs_t` and `pqf_rx_t` structures (including the
   shared 3168 B `sk_e` slot and 4096 B reassembly buffer) plus per-system key and message
   buffers. All four systems have `peak_entry = pqcw_hs_input`.
+- **Energy column definitions (Phase 4.8b CSVs, nRF52840 3 V: `P_TX = 14.4 mW`,
+  `P_RX = 13.8 mW`, `P_CPU = 10.0 mW`, 64 MHz, ε = 0, whole-network background-corrected
+  `net`):**
+  - `e_radio_tx_mj`: `e_tx_us × P_TX` (Energest `ENERGEST_TYPE_TRANSMIT`).
+  - `e_radio_rx_mj`: `(bytes_rx + 8 × frames_rx) × 32 µs × P_RX` (active frame-reception
+    airtime only, matching `scripts/analyze_results.py`).
+  - `e_radio_net_mj`: `e_radio_tx_mj + e_radio_rx_mj` (active TX + active RX airtime).
+  - `e_listen_net_mj`: `e_listen_us × P_RX` (Energest `ENERGEST_TYPE_LISTEN`). In Contiki-NG
+    (`arch/platform/cooja/dev/cooja-radio.c:170,178,250,283`), `ENERGEST_TYPE_LISTEN` is
+    active whenever the radio is on and not transmitting, so it **includes** active frame
+    reception (`e_radio_rx_mj`) plus idle listening and TSCH RX guard time.
+  - `e_crypto_mj`: `crypto_cycles / 64 MHz × P_CPU` (quoted Cortex-M4 assembly lower bound;
+    `e_crypto_energest_mj` records `e_crypto_us × P_CPU` from `ENERGEST_TYPE_CRYPTO`).
+  - `e_total_net_mj`: `e_radio_tx_mj + e_radio_rx_mj + e_crypto_mj`. Excludes
+    `e_listen_net_mj` because on always-on CSMA and TSCH idle slots, `ENERGEST_TYPE_LISTEN`
+    is dominated by idle listening proportional to elapsed duration rather than handshake
+    traffic (consistent with Phases 4–4.7b).
+  - `e_total_with_listen_net_mj`: `e_radio_tx_mj + e_listen_net_mj + e_crypto_mj` (includes
+    radio TX, full RX/idle listening via `ENERGEST_TYPE_LISTEN`, and calibrated CRYPTO,
+    without double-counting `e_radio_rx_mj`).
 
 ---
 

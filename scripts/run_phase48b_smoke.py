@@ -310,6 +310,7 @@ def parse_chain_run(j, fw_commit):
         e_crypto_mj=round(e_crypto_cyc, 4),
         e_crypto_energest_mj=round(e_crypto_en, 4) if net else "",
         e_total_net_mj=round(e_tx_net + e_rx_net + e_crypto_cyc, 4) if net else "",
+        e_total_with_listen_net_mj=round(e_tx_net + e_listen_net + e_crypto_cyc, 4) if net else "",
         crypto_cycles_total=cyc_tot,
         crypto_calibration=CAL_NOTE,
     )
@@ -432,6 +433,7 @@ def parse_storm_run(j, fw_commit):
         e_crypto_mj=round(e_crypto_cyc, 3),
         e_crypto_energest_mj=round(e_crypto_en, 3),
         e_total_net_mj=round(e_tx_net + e_rx_net + e_crypto_cyc, 3),
+        e_total_with_listen_net_mj=round(e_tx_net + e_listen_net + e_crypto_cyc, 3),
         crypto_cycles_total=int(raw_sum["crypto_cycles"]),
         crypto_calibration=CAL_NOTE,
     )
@@ -536,10 +538,13 @@ def compute_k1_plan():
     return rows
 
 
-def do_parse():
+def do_parse(fw_commit_override=None):
     os.makedirs(OUT_DIR, exist_ok=True)
-    fw_commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT,
-                               capture_output=True, text=True).stdout.strip()
+    if fw_commit_override:
+        fw_commit = fw_commit_override
+    else:
+        fw_commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT,
+                                   capture_output=True, text=True).stdout.strip()
     summaries, all_hs = [], []
     for j in smoke_jobs():
         if j["kind"] == "chain":
@@ -588,6 +593,7 @@ def main():
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--mem-max", default="1200M")
     ap.add_argument("--tag", default="", help="optional suffix for run directory (e.g. _v2)")
+    ap.add_argument("--fw-commit", default="", help="override fw_commit recorded in CSVs")
     a = ap.parse_args()
     if a.tag:
         RUNS_DIR = os.path.join(ROOT, "logs", "runs", "K0" + a.tag)
@@ -597,7 +603,7 @@ def main():
     elif a.action == "run":
         do_run(a.workers, a.mem_max)
     else:
-        do_parse()
+        do_parse(a.fw_commit or None)
 
 
 if __name__ == "__main__":
