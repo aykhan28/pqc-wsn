@@ -231,8 +231,10 @@ static const uint8_t *lookup_peer(uint16_t id, void *arg) {
     return NULL;
   }
   if(x->peer_pk_id != id) {
-    if(PQCW_CFG_PROTO == PQCW_PROTO_KEM_AUTH) {
+    if(PQCW_CFG_PROTO == PQCW_PROTO_KEM_AUTH || PQCW_CFG_PROTO == PQCW_PROTO_HYBRID) {
       pqcw_provision_kem((pqcw_level_t)policy.static_level, id, x->peer_pk, tmp_sk);
+    } else if(PQCW_CFG_PROTO == PQCW_PROTO_CLASSICAL) {
+      pqcw_provision_ed25519(id, x->peer_pk, tmp_sk);
     } else {
       pqcw_provision_sig(id, x->peer_pk, tmp_sk);
     }
@@ -243,8 +245,10 @@ static const uint8_t *lookup_peer(uint16_t id, void *arg) {
 }
 
 static void provision_self(void) {
-  if(PQCW_CFG_PROTO == PQCW_PROTO_KEM_AUTH) {
+  if(PQCW_CFG_PROTO == PQCW_PROTO_KEM_AUTH || PQCW_CFG_PROTO == PQCW_PROTO_HYBRID) {
     pqcw_provision_kem((pqcw_level_t)policy.static_level, node_id, own_pk, own_sk);
+  } else if(PQCW_CFG_PROTO == PQCW_PROTO_CLASSICAL) {
+    pqcw_provision_ed25519(node_id, own_pk, own_sk);
   } else {
     pqcw_provision_sig(node_id, own_pk, own_sk);
   }

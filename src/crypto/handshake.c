@@ -5,6 +5,19 @@
 #include "drbg.h"
 #include "hs_internal.h"
 
+#ifndef PQCW_ENABLE_KEM_AUTH
+#define PQCW_ENABLE_KEM_AUTH 1
+#endif
+#ifndef PQCW_ENABLE_SIG
+#define PQCW_ENABLE_SIG 1
+#endif
+#ifndef PQCW_ENABLE_CLASSICAL
+#define PQCW_ENABLE_CLASSICAL 1
+#endif
+#ifndef PQCW_ENABLE_HYBRID
+#define PQCW_ENABLE_HYBRID 1
+#endif
+
 /* ------------------------------------------------------------------ */
 /* Helpers                                                              */
 /* ------------------------------------------------------------------ */
@@ -57,6 +70,8 @@ void pqcw_hs_session_keys(pqcw_hs_t *hs, const uint8_t ctx[PQCW_CTX_LEN]) {
 
 static void wipe_ephemeral(pqcw_hs_t *hs) {
   pqcw_wipe(hs->sk_e, sizeof(hs->sk_e));
+  pqcw_wipe(hs->sk_x, sizeof(hs->sk_x));
+  pqcw_wipe(hs->pk_x_i, sizeof(hs->pk_x_i));
   pqcw_wipe(hs->ss_s, sizeof(hs->ss_s));
   pqcw_wipe(hs->ss_e, sizeof(hs->ss_e));
   pqcw_wipe(hs->ss_i, sizeof(hs->ss_i));
@@ -84,19 +99,39 @@ size_t pqcw_hs_build_reject(uint8_t *out, uint16_t session_id, uint16_t epoch,
 
 size_t pqcw_hs_msg_len(pqcw_proto_t proto, int msg_no, pqcw_level_t le, pqcw_level_t ls) {
   size_t pk = pqcw_kem_pk_len(le), ct = pqcw_kem_ct_len(le), cts = pqcw_kem_ct_len(ls);
-  if(proto == PQCW_PROTO_KEM_AUTH) {
+  switch(proto) {
+  case PQCW_PROTO_KEM_AUTH:
     switch(msg_no) {
     case 1: return PQCW_M1_PREFIX + pk + cts;
     case 2: return PQCW_HDR_LEN + PQCW_NONCE_LEN + ct + cts + PQCW_TAG_LEN;
     case 3: return PQCW_HDR_LEN + PQCW_TAG_LEN;
     default: return 0;
     }
-  }
-  switch(msg_no) {
-  case 1: return PQCW_M1_PREFIX + pk;
-  case 2: return PQCW_HDR_LEN + PQCW_NONCE_LEN + ct + PQCW_SIG_LEN + PQCW_TAG_LEN;
-  case 3: return PQCW_HDR_LEN + PQCW_SIG_LEN + PQCW_TAG_LEN;
-  default: return 0;
+  case PQCW_PROTO_SIG:
+    switch(msg_no) {
+    case 1: return PQCW_M1_PREFIX + pk;
+    case 2: return PQCW_HDR_LEN + PQCW_NONCE_LEN + ct + PQCW_SIG_LEN + PQCW_TAG_LEN;
+    case 3: return PQCW_HDR_LEN + PQCW_SIG_LEN + PQCW_TAG_LEN;
+    default: return 0;
+    }
+  case PQCW_PROTO_CLASSICAL:
+    switch(msg_no) {
+    case 1: return PQCW_M1_PREFIX + PQCW_X25519_PK_LEN;
+    case 2: return PQCW_HDR_LEN + PQCW_NONCE_LEN + PQCW_X25519_PK_LEN +
+                   PQCW_ED25519_SIG_LEN + PQCW_TAG_LEN;
+    case 3: return PQCW_HDR_LEN + PQCW_ED25519_SIG_LEN + PQCW_TAG_LEN;
+    default: return 0;
+    }
+  case PQCW_PROTO_HYBRID:
+    switch(msg_no) {
+    case 1: return PQCW_M1_PREFIX + pk + PQCW_X25519_PK_LEN + cts;
+    case 2: return PQCW_HDR_LEN + PQCW_NONCE_LEN + ct + PQCW_X25519_PK_LEN +
+                   cts + PQCW_TAG_LEN;
+    case 3: return PQCW_HDR_LEN + PQCW_TAG_LEN;
+    default: return 0;
+    }
+  default:
+    return 0;
   }
 }
 
@@ -201,9 +236,17 @@ int pqcw_hs_init(pqcw_hs_t *hs, const pqcw_hs_cfg_t *cfg) {
 }
 
 static size_t own_pk_len(const pqcw_hs_t *hs) {
-  return hs->cfg.proto == PQCW_PROTO_KEM_AUTH
-         ? pqcw_kem_pk_len((pqcw_level_t)hs->cfg.policy->static_level)
-         : PQCW_SIG_PK_LEN;
+  switch(hs->cfg.proto) {
+  case PQCW_PROTO_KEM_AUTH:
+  case PQCW_PROTO_HYBRID:
+    return pqcw_kem_pk_len((pqcw_level_t)hs->cfg.policy->static_level);
+  case PQCW_PROTO_SIG:
+    return PQCW_SIG_PK_LEN;
+  case PQCW_PROTO_CLASSICAL:
+    return PQCW_ED25519_PK_LEN;
+  default:
+    return 0;
+  }
 }
 
 /* H(pk_I) and H(pk_R) once the peer is known. */
@@ -219,8 +262,22 @@ static void hash_identities(pqcw_hs_t *hs) {
 }
 
 static int build_m1(pqcw_hs_t *hs, uint8_t *out, size_t cap, size_t *outlen) {
-  int r = hs->cfg.proto == PQCW_PROTO_KEM_AUTH ? pqcw_ka_build_m1(hs, out, cap, outlen)
-                                               : pqcw_sig_build_m1(hs, out, cap, outlen);
+  int r;
+  switch(hs->cfg.proto) {
+#if PQCW_ENABLE_KEM_AUTH
+  case PQCW_PROTO_KEM_AUTH:  r = pqcw_ka_build_m1(hs, out, cap, outlen); break;
+#endif
+#if PQCW_ENABLE_SIG
+  case PQCW_PROTO_SIG:       r = pqcw_sig_build_m1(hs, out, cap, outlen); break;
+#endif
+#if PQCW_ENABLE_CLASSICAL
+  case PQCW_PROTO_CLASSICAL: r = pqcw_cls_build_m1(hs, out, cap, outlen); break;
+#endif
+#if PQCW_ENABLE_HYBRID
+  case PQCW_PROTO_HYBRID:    r = pqcw_hyb_build_m1(hs, out, cap, outlen); break;
+#endif
+  default:                   r = PQCW_HS_ERR_POLICY; break;
+  }
   if(r != PQCW_HS_SEND) {
     pqcw_hs_fail(hs);
     return r;
@@ -242,6 +299,10 @@ int pqcw_hs_start(pqcw_hs_t *hs, pqcw_level_t level, uint16_t session_id,
   if(!PQCW_LEVEL_VALID(level) || level < pol->floor || (hs->offer & PQCW_LEVEL_BIT(level)) == 0) {
     return PQCW_HS_ERR_POLICY;
   }
+  if((hs->cfg.proto == PQCW_PROTO_CLASSICAL || hs->cfg.proto == PQCW_PROTO_HYBRID) &&
+     level != PQCW_L512) {
+    return PQCW_HS_ERR_POLICY;
+  }
   hs->peer_id = hs->cfg.peer_id;
   hs->peer_pk = hs->cfg.lookup ? hs->cfg.lookup(hs->peer_id, hs->cfg.lookup_arg) : NULL;
   if(hs->peer_pk == NULL || hs->peer_id == hs->cfg.self_id) {
@@ -261,6 +322,9 @@ static int on_reject(pqcw_hs_t *hs, const pqcw_hdr_t *h, const uint8_t *in, size
   if(len != PQCW_HDR_LEN + 2 || h->session_id != hs->session_id) {
     return PQCW_HS_IGNORED;
   }
+  if(hs->cfg.proto == PQCW_PROTO_CLASSICAL || hs->cfg.proto == PQCW_PROTO_HYBRID) {
+    return PQCW_HS_IGNORED;
+  }
   min_level = in[PQCW_HDR_LEN + 1];
   if(!PQCW_LEVEL_VALID(min_level) || min_level <= hs->level ||
      (hs->offer & PQCW_LEVEL_BIT(min_level)) == 0) {
@@ -274,10 +338,29 @@ static int on_reject(pqcw_hs_t *hs, const pqcw_hdr_t *h, const uint8_t *in, size
   return build_m1(hs, out, cap, outlen) == PQCW_HS_SEND ? PQCW_HS_RETRY : PQCW_HS_ERR_CRYPTO;
 }
 
+static uint8_t expected_resp_type(pqcw_proto_t proto) {
+  switch(proto) {
+  case PQCW_PROTO_KEM_AUTH:  return PQCW_T_KA_RESP;
+  case PQCW_PROTO_SIG:       return PQCW_T_SIG_RESP;
+  case PQCW_PROTO_CLASSICAL: return PQCW_T_CLS_RESP;
+  case PQCW_PROTO_HYBRID:    return PQCW_T_HYB_RESP;
+  default:                   return 0;
+  }
+}
+
+static uint8_t expected_fin_type(pqcw_proto_t proto) {
+  switch(proto) {
+  case PQCW_PROTO_KEM_AUTH:  return PQCW_T_KA_FIN;
+  case PQCW_PROTO_SIG:       return PQCW_T_SIG_FIN;
+  case PQCW_PROTO_CLASSICAL: return PQCW_T_CLS_FIN;
+  case PQCW_PROTO_HYBRID:    return PQCW_T_HYB_FIN;
+  default:                   return 0;
+  }
+}
+
 int pqcw_hs_input(pqcw_hs_t *hs, const uint8_t *in, size_t len,
                   uint8_t *out, size_t cap, size_t *outlen) {
   pqcw_hdr_t h;
-  int ka = hs->cfg.proto == PQCW_PROTO_KEM_AUTH;
   int r;
 
   *outlen = 0;
@@ -291,15 +374,28 @@ int pqcw_hs_input(pqcw_hs_t *hs, const uint8_t *in, size_t len,
     if(h.type == PQCW_T_REJECT) {
       return on_reject(hs, &h, in, len, out, cap, outlen);
     }
-    if(h.type != (ka ? PQCW_T_KA_RESP : PQCW_T_SIG_RESP) || h.session_id != hs->session_id) {
+    if(h.type != expected_resp_type(hs->cfg.proto) || h.session_id != hs->session_id) {
       return PQCW_HS_IGNORED;
     }
     if(in[1] != hs->suite || h.epoch != hs->cfg.policy->epoch) {
       pqcw_hs_fail(hs);
       return PQCW_HS_ERR_AUTH;
     }
-    r = ka ? pqcw_ka_on_m2(hs, in, len, out, cap, outlen)
-           : pqcw_sig_on_m2(hs, in, len, out, cap, outlen);
+    switch(hs->cfg.proto) {
+#if PQCW_ENABLE_KEM_AUTH
+    case PQCW_PROTO_KEM_AUTH:  r = pqcw_ka_on_m2(hs, in, len, out, cap, outlen); break;
+#endif
+#if PQCW_ENABLE_SIG
+    case PQCW_PROTO_SIG:       r = pqcw_sig_on_m2(hs, in, len, out, cap, outlen); break;
+#endif
+#if PQCW_ENABLE_CLASSICAL
+    case PQCW_PROTO_CLASSICAL: r = pqcw_cls_on_m2(hs, in, len, out, cap, outlen); break;
+#endif
+#if PQCW_ENABLE_HYBRID
+    case PQCW_PROTO_HYBRID:    r = pqcw_hyb_on_m2(hs, in, len, out, cap, outlen); break;
+#endif
+    default:                   r = PQCW_HS_ERR_POLICY; break;
+    }
     if(r == PQCW_HS_SEND_DONE) {
       hs->state = PQCW_ST_ESTABLISHED;
       wipe_ephemeral(hs);
@@ -311,8 +407,21 @@ int pqcw_hs_input(pqcw_hs_t *hs, const uint8_t *in, size_t len,
 
   /* Responder */
   if(hs->state == PQCW_ST_IDLE) {
-    r = ka ? pqcw_ka_on_m1(hs, in, len, out, cap, outlen)
-           : pqcw_sig_on_m1(hs, in, len, out, cap, outlen);
+    switch(hs->cfg.proto) {
+#if PQCW_ENABLE_KEM_AUTH
+    case PQCW_PROTO_KEM_AUTH:  r = pqcw_ka_on_m1(hs, in, len, out, cap, outlen); break;
+#endif
+#if PQCW_ENABLE_SIG
+    case PQCW_PROTO_SIG:       r = pqcw_sig_on_m1(hs, in, len, out, cap, outlen); break;
+#endif
+#if PQCW_ENABLE_CLASSICAL
+    case PQCW_PROTO_CLASSICAL: r = pqcw_cls_on_m1(hs, in, len, out, cap, outlen); break;
+#endif
+#if PQCW_ENABLE_HYBRID
+    case PQCW_PROTO_HYBRID:    r = pqcw_hyb_on_m1(hs, in, len, out, cap, outlen); break;
+#endif
+    default:                   r = PQCW_HS_ERR_POLICY; break;
+    }
     if(r == PQCW_HS_SEND) {
       hs->state = PQCW_ST_R_WAIT_M3;
     } else if(r != PQCW_HS_REJECT) {
@@ -321,14 +430,28 @@ int pqcw_hs_input(pqcw_hs_t *hs, const uint8_t *in, size_t len,
     return r;
   }
   if(hs->state == PQCW_ST_R_WAIT_M3) {
-    if(h.type != (ka ? PQCW_T_KA_FIN : PQCW_T_SIG_FIN) || h.session_id != hs->session_id) {
+    if(h.type != expected_fin_type(hs->cfg.proto) || h.session_id != hs->session_id) {
       return PQCW_HS_IGNORED;
     }
     if(in[1] != hs->suite || h.epoch != hs->cfg.policy->epoch) {
       pqcw_hs_fail(hs);
       return PQCW_HS_ERR_AUTH;
     }
-    r = ka ? pqcw_ka_on_m3(hs, in, len) : pqcw_sig_on_m3(hs, in, len);
+    switch(hs->cfg.proto) {
+#if PQCW_ENABLE_KEM_AUTH
+    case PQCW_PROTO_KEM_AUTH:  r = pqcw_ka_on_m3(hs, in, len); break;
+#endif
+#if PQCW_ENABLE_SIG
+    case PQCW_PROTO_SIG:       r = pqcw_sig_on_m3(hs, in, len); break;
+#endif
+#if PQCW_ENABLE_CLASSICAL
+    case PQCW_PROTO_CLASSICAL: r = pqcw_cls_on_m3(hs, in, len); break;
+#endif
+#if PQCW_ENABLE_HYBRID
+    case PQCW_PROTO_HYBRID:    r = pqcw_hyb_on_m3(hs, in, len); break;
+#endif
+    default:                   r = PQCW_HS_ERR_POLICY; break;
+    }
     if(r == PQCW_HS_DONE) {
       hs->state = PQCW_ST_ESTABLISHED;
       wipe_ephemeral(hs);

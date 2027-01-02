@@ -351,6 +351,70 @@ classical frame counts (4 / 5) and 36 / 37 frames for hybrid.
   `k = 2`, stock `QUEUEBUF_CONF_NUM = 8`)**, matching system (c) so the comparison isolates
   the cost of hybridisation.
 
+#### 1.7.4 Library Selection, Cycle Calibration Sources, and Cortex-M4 Footprint
+
+- **X25519 / Ed25519 library choice: Monocypher 4.0.3** (`third_party/monocypher/`).
+  - *Why chosen:* zero external dependencies, pure portable C99, constant-time by design
+    (version 4.0.3 fixes the EdDSA timing leak present in ≤ 4.0.2), provides both RFC 7748
+    X25519 (`src/monocypher.c`) and RFC 8032 SHA-512 PureEdDSA (`src/optional/monocypher-ed25519.c`),
+    small Cortex-M4 Flash and stack footprint, and ships its own test suite (`make test`:
+    all tests OK, exit 0).
+  - *Provenance:* downloaded from `https://monocypher.org/download/monocypher-4.0.3.tar.gz`
+    (verified against official `monocypher-4.0.3.tar.gz.sha512`); dual-licensed **2-clause
+    BSD / CC0-1.0**.
+  - *SHA-256 checksums:*
+    - `monocypher-4.0.3.tar.gz`: `8cc9bc341a66249016db9bd70e9142d8d0aef9945973744b1ac05dbc55d8ee66`
+    - `src/monocypher.c`: `57eb914fc88136119bd41655cccb8c250048bf54d470540625186f8ab16f64be`
+    - `src/monocypher.h`: `c494da712122da7ff679fdcf318a5317e84972b6c950fe9d896212947797facd`
+    - `src/optional/monocypher-ed25519.c`: `60fce3578fb00b00da96490653d993c4cb427b1e1be38183285c66e04d22cc18`
+    - `src/optional/monocypher-ed25519.h`: `abc4fad381879f5c29176ebe014b9189956b3dfe0a3e36459b6990bc57212380`
+- **ML-KEM-512 implementation:** reuses the existing PQClean `clean` ML-KEM-512 already
+  present in `third_party/pqclean` (commit `0586a82`); no second ML-KEM implementation is
+  added. Verified against the full 100-vector PQClean NIST KAT (`sha256`
+  `c70041a761e01cd6426fa60e9fd6a4412c2be817386c8d0f3334898082512782`, matching `META.yml`).
+- **`ENERGEST_TYPE_CRYPTO` calibration (quoted literature values, NOT local measurements):**
+  - *ML-KEM-512/768/1024 (`m4fstack`) and ML-DSA-44 (`m4f`):* pqm4 commit `3d30868`,
+    `https://github.com/mupq/pqm4/blob/3d30868/benchmarks.md`, Speed Evaluation lines 14, 17,
+    20, 98; NUCLEO-L4R5ZI Cortex-M4 @ 24 MHz zero wait states, `arm-none-eabi-gcc 11.3.1`
+    (`third_party/pqm4/README.md:75,250`).
+  - *X25519 and Ed25519 (KeyGen, Sign, Verify):* Fujii & Aranha, "Curve25519 for the
+    Cortex-M4 and beyond", LATINCRYPT 2017 (LNCS 11368), verified directly from
+    `http://www.cs.haifa.ac.il/~orrd/LC17/paper39.pdf` (DOI `10.1007/978-3-030-25283-0_6`),
+    Section 6 (p. 13) and Table 2 (p. 15, row `This work | Y | M4`): Teensy 3.2
+    (MK20DX256VLH7 Cortex-M4 @ 72 MHz), GCC 5.4.1 `-O3 -mthumb`, constant-time (`CT = Y`),
+    256-run mean, 5-byte Ed25519 message: X25519 = **907,240**, Ed25519 KeyGen = **347,225**,
+    Ed25519 Sign = **496,039**, Ed25519 Verify = **1,265,078** cycles. Per-handshake totals
+    charged in `src/crypto/pqc_cost.c` (at 64 MHz, ε = 0): Classical I/R = **3,575,597**
+    cycles (55.9 ms); Hybrid I = **3,459,972** (54.1 ms), R = **3,030,410** (47.4 ms).
+  - *Faster X25519 Cortex-M4 references (verified directly, noted for context):* Lenngren
+    (`https://raw.githubusercontent.com/Emill/X25519-Cortex-M4/master/README.md`,
+    Performance section, integer assembly `-march=armv7e-m`: **548,873** cycles; FPU
+    non-constant-memory variant: **476,275** cycles) and Pornin
+    (`https://doubleodd.group/benchmarks.html`, ARM Cortex M4 section, STM32F407 @ 24 MHz
+    0-WS, re-measuring Lenngren's X25519: **563,310** cycles).
+  - *Unverified source:* portable-C Monocypher 4.0.3 Cortex-M4 cycle counts could not be
+    verified from a published primary table and were not measured on Cortex-M4 hardware.
+    All cycle counts in `pqc_cost.c` are literature citations of Cortex-M4 assembly
+    implementations (pqm4 for PQC, Fujii & Aranha for X25519/Ed25519).
+- **Cortex-M4 Flash / Static RAM / Peak Stack** (`scripts/m4_footprint_phase48b.py`,
+  `arm-none-eabi-gcc 13.2.1 -mcpu=cortex-m4 -mthumb -mfloat-abi=soft -Os -fstack-usage
+  -fcallgraph-info=su`, `--gc-sections`, 0 warnings, 0 dynamic stack frames; full tables in
+  `experiments/results/phase4_8/m4_phase48b_systems.csv` and `m4_phase48b_components.csv`):
+
+| System | Backend | Flash (B) | Static RAM (B) | Peak stack (B) | Total RAM (B) |
+|---|---|---:|---:|---:|---:|
+| Classical (X25519 + Ed25519) | compiled C (`-Os`) | 38,959 | 14,784 | 2,112 | 16,896 |
+| Hybrid (X25519 + ML-KEM-512) | compiled C (`-Os`) | 34,163 | 20,870 | 10,288 | 31,158 |
+| Hybrid (X25519 + ML-KEM-512) | `pqm4 m4fstack` (quoted ML-KEM) | 43,973 | 20,870 | 2,764 | 23,634 |
+| (a) `baseline_sig` (ML-KEM-512 + ML-DSA-44) | compiled C (`-Os`) | 35,169 | 26,024 | 52,280 | 78,304 |
+| (a) `baseline_sig` (ML-KEM-512 + ML-DSA-44) | `pqm4 m4fstack` (quoted PQC) | 62,115 | 26,024 | 5,500 | 31,524 |
+| (c) `kem_auth_pqfrag` (ML-KEM-512) | compiled C (`-Os`) | 28,309 | 20,806 | 10,200 | 31,006 |
+| (c) `kem_auth_pqfrag` (ML-KEM-512) | `pqm4 m4fstack` (quoted ML-KEM) | 38,119 | 20,806 | 2,676 | 23,482 |
+
+  Static RAM reflects the real unified `pqcw_hs_t` and `pqf_rx_t` structures (including the
+  shared 3168 B `sk_e` slot and 4096 B reassembly buffer) plus per-system key and message
+  buffers. All four systems have `peak_entry = pqcw_hs_input`.
+
 ---
 
 ## 2. Pillar 2 — Fragmentation-Aware Transport (PQ-Frag)
@@ -1170,7 +1234,8 @@ P-256 note.
 |---|---|---|---|
 | Contiki-NG + Cooja | `third_party/contiki-ng` | `b6492b2` (2026-12-09), Cooja submodule `fabff3e` | 2-node headless test `08-ipv6-unicast.csc` → TEST OK |
 | Gradle cache | `third_party/.gradle` (`GRADLE_USER_HOME`) | wrapper Gradle 9.6.1, OpenJDK 21 | Cooja build successful |
-| PQClean | `third_party/pqclean` | `0586a82` | ML-KEM-512/768/1024 + ML-DSA-44 smoke test PASS |
+| PQClean | `third_party/pqclean` | `0586a82` | ML-KEM-512/768/1024 + ML-DSA-44 smoke test & ML-KEM-512 NIST KAT PASS |
+| Monocypher | `third_party/monocypher` | `4.0.3` (2-clause BSD / CC0-1.0) | official `make test` PASS; RFC 7748 + RFC 8032 vectors PASS |
 | pqm4 (benchmark data) | `third_party/pqm4` | `3d30868` | cycle/stack tables used above |
 | Tamarin Prover + Maude | `third_party/tamarin`, `third_party/maude`, wrappers in `third_party/bin` | 1.12.0 / 3.5.1 | `formal/smoke/kem_secrecy.spthy`: 2/2 lemmas verified |
 | ARM GCC | system `arm-none-eabi-gcc` | — | Cortex-M4 code-size probe |

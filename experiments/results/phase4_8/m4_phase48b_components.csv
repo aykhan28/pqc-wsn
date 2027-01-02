@@ -1,0 +1,39 @@
+system,component,text,rodata,data,bss,flash,static_ram
+classical (X25519+Ed25519),Classical (SIGMA-I),1336,30,0,0,1366,0
+classical (X25519+Ed25519),FIPS 202 / SHA-2 (shared),12678,224,0,0,12902,0
+classical (X25519+Ed25519),Handshake core,3100,233,0,100,3333,100
+classical (X25519+Ed25519),Harness (excluded),754,8,0,3938,762,3938
+classical (X25519+Ed25519),Monocypher 4.0.3,10444,3836,0,0,14280,0
+classical (X25519+Ed25519),PQ-Frag transport,5154,4,0,4,5158,4
+classical (X25519+Ed25519),Policy + rate limiter,392,0,0,0,392,0
+classical (X25519+Ed25519),Session state (1 session),0,0,0,14268,0,14268
+classical (X25519+Ed25519),libc (newlib-nano),1448,0,80,332,1528,412
+hybrid (X25519+ML-KEM-512),FIPS 202 / SHA-2 (shared),12858,224,0,0,13082,0
+hybrid (X25519+ML-KEM-512),Handshake core,3446,237,0,100,3683,100
+hybrid (X25519+ML-KEM-512),Harness (excluded),798,8,0,7765,806,7765
+hybrid (X25519+ML-KEM-512),Hybrid KEM-Auth,1432,18,0,0,1450,0
+hybrid (X25519+ML-KEM-512),ML-KEM-512,3262,256,0,0,3518,0
+hybrid (X25519+ML-KEM-512),Monocypher 4.0.3,5280,72,0,0,5352,0
+hybrid (X25519+ML-KEM-512),PQ-Frag transport,5154,4,0,4,5158,4
+hybrid (X25519+ML-KEM-512),Policy + rate limiter,392,0,0,0,392,0
+hybrid (X25519+ML-KEM-512),Session state (1 session),0,0,0,20354,0,20354
+hybrid (X25519+ML-KEM-512),libc (newlib-nano),1448,0,80,332,1528,412
+(a) baseline_sig (ML-KEM-512+ML-DSA-44),FIPS 202 / SHA-2 (shared),12858,224,0,0,13082,0
+(a) baseline_sig (ML-KEM-512+ML-DSA-44),Handshake core,3398,199,0,100,3597,100
+(a) baseline_sig (ML-KEM-512+ML-DSA-44),Harness (excluded),798,8,0,10806,806,10806
+(a) baseline_sig (ML-KEM-512+ML-DSA-44),ML-DSA baseline (SIGMA-I),1276,30,0,0,1306,0
+(a) baseline_sig (ML-KEM-512+ML-DSA-44),ML-DSA-44,5564,1024,0,0,6588,0
+(a) baseline_sig (ML-KEM-512+ML-DSA-44),ML-KEM-512,3262,256,0,0,3518,0
+(a) baseline_sig (ML-KEM-512+ML-DSA-44),PQ-Frag transport,5154,4,0,4,5158,4
+(a) baseline_sig (ML-KEM-512+ML-DSA-44),Policy + rate limiter,392,0,0,0,392,0
+(a) baseline_sig (ML-KEM-512+ML-DSA-44),Session state (1 session),0,0,0,25508,0,25508
+(a) baseline_sig (ML-KEM-512+ML-DSA-44),libc (newlib-nano),1448,0,80,332,1528,412
+(c) kem_auth_pqfrag (ML-KEM-512),FIPS 202 / SHA-2 (shared),12858,224,0,0,13082,0
+(c) kem_auth_pqfrag (ML-KEM-512),Handshake core,3218,187,0,100,3405,100
+(c) kem_auth_pqfrag (ML-KEM-512),Harness (excluded),798,8,0,7733,806,7733
+(c) kem_auth_pqfrag (ML-KEM-512),KEM-Auth,1208,18,0,0,1226,0
+(c) kem_auth_pqfrag (ML-KEM-512),ML-KEM-512,3262,256,0,0,3518,0
+(c) kem_auth_pqfrag (ML-KEM-512),PQ-Frag transport,5154,4,0,4,5158,4
+(c) kem_auth_pqfrag (ML-KEM-512),Policy + rate limiter,392,0,0,0,392,0
+(c) kem_auth_pqfrag (ML-KEM-512),Session state (1 session),0,0,0,20290,0,20290
+(c) kem_auth_pqfrag (ML-KEM-512),libc (newlib-nano),1448,0,80,332,1528,412

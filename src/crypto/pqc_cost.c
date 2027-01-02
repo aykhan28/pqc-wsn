@@ -13,6 +13,15 @@ static const uint32_t mldsa44_cycles[3] = {
   /* Verify */ 1421623u,
 };
 
+/* Fujii & Aranha, LATINCRYPT 2017, Table 2 (p. 15, "This work | Y | M4"). */
+static const uint32_t classical_cycles[5] = {
+  /* X25519 KeyGen  */ 907240u,
+  /* X25519 DH      */ 907240u,
+  /* Ed25519 KeyGen */ 347225u,
+  /* Ed25519 Sign   */ 496039u,
+  /* Ed25519 Verify */ 1265078u,
+};
+
 static uint64_t g_pending;
 static uint64_t g_total;
 static uint32_t g_count[PQCW_OP_COUNT];
@@ -21,8 +30,11 @@ uint32_t pqcw_cost_cycles(pqcw_op_t op, pqcw_level_t level) {
   if(op <= PQCW_OP_KEM_DECAPS) {
     return PQCW_LEVEL_VALID(level) ? kem_cycles[op][level] : 0u;
   }
-  if(op < PQCW_OP_COUNT) {
+  if(op <= PQCW_OP_SIG_VERIFY) {
     return mldsa44_cycles[op - PQCW_OP_SIG_KEYGEN];
+  }
+  if(op < PQCW_OP_COUNT) {
+    return classical_cycles[op - PQCW_OP_X25519_KEYGEN];
   }
   return 0u;
 }

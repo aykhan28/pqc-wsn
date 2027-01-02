@@ -44,6 +44,20 @@ int pqcw_sig_on_m2(pqcw_hs_t *hs, const uint8_t *in, size_t len, uint8_t *out, s
                    size_t *outlen);
 int pqcw_sig_on_m3(pqcw_hs_t *hs, const uint8_t *in, size_t len);
 
+int pqcw_cls_build_m1(pqcw_hs_t *hs, uint8_t *out, size_t cap, size_t *outlen);
+int pqcw_cls_on_m1(pqcw_hs_t *hs, const uint8_t *in, size_t len, uint8_t *out, size_t cap,
+                   size_t *outlen);
+int pqcw_cls_on_m2(pqcw_hs_t *hs, const uint8_t *in, size_t len, uint8_t *out, size_t cap,
+                   size_t *outlen);
+int pqcw_cls_on_m3(pqcw_hs_t *hs, const uint8_t *in, size_t len);
+
+int pqcw_hyb_build_m1(pqcw_hs_t *hs, uint8_t *out, size_t cap, size_t *outlen);
+int pqcw_hyb_on_m1(pqcw_hs_t *hs, const uint8_t *in, size_t len, uint8_t *out, size_t cap,
+                   size_t *outlen);
+int pqcw_hyb_on_m2(pqcw_hs_t *hs, const uint8_t *in, size_t len, uint8_t *out, size_t cap,
+                   size_t *outlen);
+int pqcw_hyb_on_m3(pqcw_hs_t *hs, const uint8_t *in, size_t len);
+
 /* Writes the common M1 prefix and generates n_I and the ephemeral key pair
    (pk_e is written right after the prefix). Returns bytes written or 0. */
 size_t pqcw_hs_m1_common(pqcw_hs_t *hs, uint8_t type, uint8_t *out, size_t cap);

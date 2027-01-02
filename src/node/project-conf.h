@@ -24,15 +24,16 @@
 #elif PQCW_QBUF_STOCK
 /* Experiment B: stock Contiki-NG limits for every system. */
 #define QUEUEBUF_CONF_NUM 8
-#elif !PQCW_CFG_SELECTIVE
-/* Standard 6LoWPAN baselines (a, b): a 1280-byte datagram needs ~14
+#elif !PQCW_CFG_SELECTIVE && (PQCW_CFG_PROTO != 2)
+/* Standard 6LoWPAN PQC baselines (a, b): a 1280-byte datagram needs ~14
    fragments. Stock QUEUEBUF_CONF_NUM = 8 drops any datagram needing more
    than 7 fragments (os/net/ipv6/sicslowpan.c); the fair configuration uses
-   24 queue buffers and 32 reassembly fragment buffers. */
+   24 queue buffers and 32 reassembly fragment buffers. Classical (proto 2)
+   needs at most 2-3 fragments and uses the stock 8 queue buffers below. */
 #define QUEUEBUF_CONF_NUM 24
 #define SICSLOWPAN_CONF_FRAGMENT_BUFFERS 32
 #else
-/* PQ-Frag (c, d): k <= 4 frames per datagram fit the stock 8 queue buffers. */
+/* PQ-Frag (c, d, hybrid) and classical RAW: fit the stock 8 queue buffers. */
 #define QUEUEBUF_CONF_NUM 8
 #endif
 

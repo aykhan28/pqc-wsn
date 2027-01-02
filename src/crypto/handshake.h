@@ -29,7 +29,12 @@
 #include "hkdf.h"
 #include "pqc_prim.h"
 
-typedef enum { PQCW_PROTO_KEM_AUTH = 0, PQCW_PROTO_SIG = 1 } pqcw_proto_t;
+typedef enum {
+  PQCW_PROTO_KEM_AUTH = 0,
+  PQCW_PROTO_SIG = 1,
+  PQCW_PROTO_CLASSICAL = 2,
+  PQCW_PROTO_HYBRID = 3
+} pqcw_proto_t;
 typedef enum { PQCW_ROLE_INITIATOR = 0, PQCW_ROLE_RESPONDER = 1 } pqcw_role_t;
 
 /* Largest handshake message of either protocol (SIG_RESP at ML-KEM-1024). */
@@ -79,6 +84,8 @@ typedef struct {
   uint8_t ss_e[PQCW_KEM_SS_LEN];
   uint8_t ss_i[PQCW_KEM_SS_LEN];
   uint8_t sk_e[PQCW_KEM_SK_MAX];
+  uint8_t sk_x[PQCW_X25519_SK_LEN];
+  uint8_t pk_x_i[PQCW_X25519_PK_LEN];
   uint8_t prk[PQCW_HASH_LEN];
   uint8_t th3[PQCW_HASH_LEN];
   uint8_t kc_i[PQCW_HASH_LEN];
