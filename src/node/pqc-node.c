@@ -411,8 +411,11 @@ static uint8_t frames_per_block(void) {
   if(PQCW_CFG_SELECTIVE) {
     return k_span;
   }
-  /* RAW: fragments of the actual datagram (capped at block_payload). */
-  pay = S->tx.len < S->tx.block_payload ? S->tx.len : S->tx.block_payload;
+  /* Classical RAW uses stock QUEUEBUF_CONF_NUM = 8 and short messages (<= 134 B),
+     so size the frame estimate to the actual message length. PQC RAW baselines
+     (a, b) keep the Phase 4.5-4.7a full-datagram formula for reproducibility. */
+  pay = (PQCW_CFG_PROTO == PQCW_PROTO_CLASSICAL && S->tx.len < S->tx.block_payload)
+        ? S->tx.len : S->tx.block_payload;
   return (uint8_t)(1u + (pay + PQF_HDR_LEN + 8u + 95u) / 96u);
 }
 

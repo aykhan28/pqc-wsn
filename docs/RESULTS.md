@@ -2157,21 +2157,27 @@ the ephemeral-cell families are unchanged). The comparison was not pre-specified
 | Storm, (d) + admission | BURST 8 higher HSR (92.6 % vs. 54.7 %, 0.0020), storm PDR (94.2 % vs. 56.7 %, 0.0020); fewer TSCH leaves during the storm (0.0017); recovery PDR 0.054, recovery TSCH leaves 0.336; RMST 0.0013, log-rank < 0.0001 |
 | Storm, energy per node | no significant difference (0.063 (c), 0.336 (d)) |
 
-### 16.2 Firmware Compatibility Note for Phase 4.8b (`ba2522b`, `51b5251`)
+### 16.2 Firmware Compatibility Note and Known Limitation for Phase 4.8b (K1)
 
-Two node fixes were committed in `src/node/pqc-node.c` during Phase 4.8b smoke testing
-(`ba2522b`, `51b5251`): (i) `is_init_msg()` adds `PQCW_T_CLS_INIT` (8) and
-`PQCW_T_HYB_INIT` (11) to the responder's INIT check alongside `PQCW_T_KA_INIT` (1) and
-`PQCW_T_SIG_INIT` (5); (ii) in `frames_per_block()`, RAW mode uses
-`min(S->tx.len, S->tx.block_payload)` instead of `S->tx.block_payload`.
+Two node fixes were introduced in `src/node/pqc-node.c` during Phase 4.8b smoke testing
+(`ba2522b`, `51b5251`, scoped in the subsequent K1-prep commit): (i) `is_init_msg()` adds
+`PQCW_T_CLS_INIT` (8) and `PQCW_T_HYB_INIT` (11) to the responder's INIT check alongside
+`PQCW_T_KA_INIT` (1) and `PQCW_T_SIG_INIT` (5); (ii) in `frames_per_block()`, RAW mode uses
+`min(S->tx.len, S->tx.block_payload)` **only** for `PQCW_CFG_PROTO == PQCW_PROTO_CLASSICAL`,
+while PQC RAW systems (`(a)`, `(b)`) keep the full-datagram `S->tx.block_payload` formula.
 
 - **`(c) kem_auth_pqfrag` (and `(d)`):** **unchanged** vs. J3 (`a3de7ab`).
-  `PQCW_CFG_SELECTIVE == 1` returns `k_span` before the changed line in `frames_per_block()`,
+  `PQCW_CFG_SELECTIVE == 1` returns `k_span` before the RAW branch in `frames_per_block()`,
   and `(c)` only sends `PQCW_T_KA_INIT`.
-- **`(a) baseline_sig`:** **changed for M1 (`825 B < 1146 B`)** vs. Phases 4.5–4.7a
-  (`A1152`, `H47`, `I1`; note J3 did not include `(a)`). `frames_per_block()` for M1 drops
-  from 14 to 10 frames (lowering the M1 queue-buffer gate `need` from 16 to 12 of 24 and
-  shortening the M1 RTO from `RTO_BASE + 14·FRAME_MS` to `RTO_BASE + 10·FRAME_MS`; M2 and
-  M3 exceed 1146 B and stay at 14 frames). On the 1-seed `storm20_baseline_sig` TSCH B8
-  smoke run, `(a)` completed 16/19 (84.2 %) on `d00b420` (before `ba2522b`) vs. 8/19
-  (42.1 %) on `51b5251` (after `ba2522b`).
+- **`(a) baseline_sig`:** **unchanged** vs. Phases 4.5–4.7a (`A1152`, `H47`, `I1`; J3 did
+  not include `(a)`).
+- **Known limitation (RAW M1 RTO sensitivity and classical/PQC RTO rule difference):**
+  During smoke testing, changing `frames_per_block()` for `(a)`'s M1 (`825 B < 1146 B`)
+  from 14 to 10 frames shortened `(a)`'s M1 RTO (`RTO_BASE + 14·FRAME_MS` → `RTO_BASE +
+  10·FRAME_MS`) and reduced `(a)`'s seed-1 20-node TSCH B8 storm HSR from **16/19
+  (84.2 %)** on `d00b420` to **8/19 (42.1 %)** on `51b5251`. `(a)`'s storm HSR is therefore
+  sensitive to the M1 RTO. In K1, `(a)` runs with the prior-phase full-datagram RTO rule
+  (`S->tx.block_payload`) for comparability with Phases 4.5–4.7a, whereas `classical` RAW
+  messages compute the queue gate and RTO from the actual message length
+  (`min(S->tx.len, S->tx.block_payload)`) so they can transmit under stock
+  `QUEUEBUF_CONF_NUM = 8`.
