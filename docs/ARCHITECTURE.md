@@ -107,7 +107,7 @@ Common handshake header, 6 bytes:
 
 | Offset | Size | Field | Description |
 |---:|---:|---|---|
-| 0 | 1 | `ver(4) \| type(4)` | version = 1; type: 1 KA_INIT, 2 KA_RESP, 3 KA_FIN, 4 KA_REJECT, 5–7 baseline SIG_* |
+| 0 | 1 | `ver(4) \| type(4)` | version = 1; type: 1–3 KA_*, 4 KA_REJECT, 5–7 baseline SIG_*, 8–10 classical CLS_*, 11–13 hybrid HYB_* |
 | 1 | 1 | `suite` | bits 7–6 `Le` (0=512, 1=768, 2=1024), bits 5–4 `Ls`, bits 3–0 reserved (0) |
 | 2 | 2 | `session_id` | chosen by I, unique per (I, R) pair and epoch |
 | 4 | 2 | `policy_epoch` | epoch of the policy `Π` under which the level was selected |
@@ -221,6 +221,130 @@ The 8 properties of the Phase 2 plan are thus covered: PFS and KCI are stated pe
 and injective agreement for R as its two conjuncts, which makes each proof search tractable.
 Earlier formulations without helper lemmas, with an enumerated level order and with
 destructor-based honest decapsulation did not terminate within 3 GB of heap.
+
+### 1.7 Classical and Hybrid Baselines (Phase 4.8b)
+
+Two reference modes are added alongside systems (a)–(d) to measure the classical-to-PQC
+migration cost and the overhead of post-quantum/traditional (PQ/T) hybrid key exchange
+under identical wire framing, policy binding, and network conditions. Both reuse the 6-byte
+common header (Section 1.3), SHA-256, HKDF-SHA-256 (RFC 5869), and 128-bit truncated
+HMAC-SHA-256 confirmation tags.
+
+#### 1.7.1 Classical Mode: X25519 + Ed25519 (SIGMA-I)
+
+- **Primitives.** Ephemeral key exchange: X25519 (RFC 7748; 32 B public share `pk_x`,
+  32 B shared secret `ss_x`). Both peers check in constant time that `ss_x` is not the
+  all-zero 32-byte string (RFC 7748 §6.1) and abort on failure. Mutual authentication:
+  PureEdDSA Ed25519 (RFC 8032 §5.1; 32 B static public key, 64 B signature `σ`). Static
+  Ed25519 keys are provisioned out-of-band identically to systems (a)–(d); no certificates
+  are sent on the air.
+- **Protocol structure.** Identical 1.5-RTT SIGMA-I flow (Krawczyk, CRYPTO 2003; cf.
+  IKEv2, RFC 7296) to system (a) (`baseline_sig`), using message types `8` (`CLS_INIT`),
+  `9` (`CLS_RESP`), `10` (`CLS_FIN`) and `suite` = `0x00` (`Le = Ls = 0`):
+  - `M1 CLS_INIT`: `hdr | id_I | offer | n_I | pk_xI`
+  - `M2 CLS_RESP`: `hdr | n_R | pk_xR | σ_R | tag_R`
+  - `M3 CLS_FIN`: `hdr | σ_I | tag_I`
+- **Key schedule and authentication.** Same transcript and policy binding as system (a)
+  with context label `"CLS1"`:
+  ```
+  ss_x = X25519(sk_xI, pk_xR) = X25519(sk_xR, pk_xI)     # reject 0^32 (RFC 7748 §6.1)
+  ctx  = "CLS1" || suite || policy_epoch || id_I || id_R || H(pk_I) || H(pk_R) || D_Π
+  TH2s = H(M1 || hdr | n_R | pk_xR)                       σ_R = Ed25519.Sign(sk_R, "SIG R" || ctx || TH2s)
+  TH2  = H(M1 || hdr | n_R | pk_xR | σ_R)
+  TH3  = H(M1 || M2)                                      σ_I = Ed25519.Sign(sk_I, "SIG I" || ctx || TH3)
+  PRK  = HKDF-Extract(salt = n_I || n_R, IKM = ss_x)
+  kc_R = HKDF-Expand(PRK, "conf R" || ctx || TH2, 32)     tag_R = MAC(kc_R, TH2)
+  kc_I = HKDF-Expand(PRK, "conf I" || ctx || TH3, 32)     tag_I = MAC(kc_I, TH3)
+  K_IR || K_RI = HKDF-Expand(PRK, "sess" || ctx || TH3, 32)
+  ```
+
+#### 1.7.2 Hybrid Mode: X25519 + ML-KEM-512 within KEM-Auth
+
+- **Primitives.** Ephemeral key exchange combines ML-KEM-512 (NIST FIPS 203; 800 B `pk_e`,
+  768 B `ct_e`, 32 B `ss_pq`) and X25519 (RFC 7748; 32 B `pk_xI`, 32 B `pk_xR`, 32 B
+  `ss_x`, rejecting all-zero output per RFC 7748 §6.1). Message types are `11` (`HYB_INIT`),
+  `12` (`HYB_RESP`), `13` (`HYB_FIN`), with `Le = Ls = 0` (ML-KEM-512).
+- **Message flow (1.5 RTT, three messages).** Identical to KEM-Auth (Section 1.2) with the
+  ephemeral X25519 shares appended immediately after the ephemeral ML-KEM-512 key/ciphertext
+  (PQ-first wire order, matching RFC 10024):
+  - `M1 HYB_INIT`: `hdr | id_I | offer | n_I | pk_e | pk_xI | ct_R`
+  - `M2 HYB_RESP`: `hdr | n_R | ct_e | pk_xR | ct_I | tag_R`
+  - `M3 HYB_FIN`: `hdr | tag_I`
+- **Shared-secret combiner and KDF.** The two ephemeral shared secrets (`ss_pq`, `ss_x`) are
+  combined into a single 32-byte hybrid ephemeral shared secret `ss_e` using the QSF hybrid
+  KEM combiner structure of `draft-irtf-cfrg-hybrid-kems` (instantiated for ML-KEM-768 +
+  X25519 as X-Wing in `draft-connolly-cfrg-xwing-kem`), here instantiated with ML-KEM-512 +
+  X25519 and a distinct 8-byte domain-separation label `"KAW1-HYB"`:
+  ```
+  ss_e = SHA3-256(ss_pq || ss_x || pk_xR || pk_xI || "KAW1-HYB")
+  ```
+  - *Input order:* ML-KEM-512 shared secret `ss_pq` (32 B) **first**, followed by X25519
+    shared secret `ss_x` (32 B), responder X25519 share `pk_xR` (32 B, acting as `ct_X`),
+    initiator X25519 share `pk_xI` (32 B, acting as `pk_X`), and the 8-byte label
+    `"KAW1-HYB"`. Placing the PQ secret before the classical secret matches both
+    `draft-irtf-cfrg-hybrid-kems` and RFC 10024 (formerly `draft-ietf-tls-ecdhe-mlkem`).
+    `SHA3-256` reuses the FIPS 202 implementation already linked for ML-KEM-512.
+  - *Protocol KDF and transcript hash:* `ss_e` enters the unchanged KEM-Auth HKDF-SHA-256
+    schedule (RFC 5869, Section 1.4) with context label `"HYB1"`:
+    ```
+    ctx  = "HYB1" || suite || policy_epoch || id_I || id_R || H(pk_I) || H(pk_R) || D_Π
+    PRK  = HKDF-Extract(salt = n_I || n_R, IKM = ss_s || ss_e || ss_i)
+    kc_R = HKDF-Expand(PRK, "conf R" || ctx || TH2, 32)   tag_R = MAC(kc_R, TH2)
+    kc_I = HKDF-Expand(PRK, "conf I" || ctx || TH3, 32)   tag_I = MAC(kc_I, TH3)
+    K_IR || K_RI = HKDF-Expand(PRK, "sess" || ctx || TH3, 32)
+    ```
+    The handshake transcript hashes `TH2 = H(M1 || M2 without tag_R)` and `TH3 = H(M1 || M2)`
+    are **not** inputs to the standalone KEM combiner `ss_e` (which binds `pk_xR` and
+    `pk_xI` directly while FIPS 203 binds `pk_e` and `ct_e` inside ML-KEM), and **are**
+    included in every `HKDF-Expand` call and MAC tag (covering `pk_e`, `pk_xI`, `ct_R`,
+    `ct_e`, `pk_xR`, and `ct_I`), matching RFC 9954 (formerly `draft-ietf-tls-hybrid-design`)
+    and Section 1.4.
+- **Authentication.** Identical to KEM-Auth (Section 1.2): signatureless mutual
+  authentication via pre-provisioned static ML-KEM-512 keys (`ct_R → ss_s` authenticates R
+  via `tag_R`; `ct_I → ss_i` authenticates I via `tag_I`), with no signatures and identical
+  static key provisioning to systems (b)–(d). Security boundary: ephemeral confidentiality
+  and PFS are PQ/T hybrid (secure if either ML-KEM-512 or X25519 holds), whereas mutual
+  authentication relies solely on static ML-KEM-512 (hybridising static authentication via
+  Ed25519 or pre-provisioned static X25519 keys is outside this baseline).
+
+#### 1.7.3 Message Sizes, Single-Frame Fit, and PQ-Frag Requirement
+
+Field-by-field byte sizes (common `hdr` = 6 B, `id_I` = 2 B, `offer` = 1 B, `n_I`/`n_R` =
+16 B, `tag_R`/`tag_I` = 16 B, X25519 share = 32 B, Ed25519 sig = 64 B, ML-KEM-512 `pk` =
+800 B / `ct` = 768 B):
+
+| Mode | Message | Field-by-field breakdown (bytes) | Size (B) | Fits 1 frame? (1-hop / multi-hop) | 6LoWPAN frames (1-hop / multi-hop) |
+|---|---|---|---:|---|---|
+| Classical (X25519 + Ed25519) | M1 `CLS_INIT` | `hdr` 6 + `id_I` 2 + `offer` 1 + `n_I` 16 + `pk_xI` 32 | 57 | Yes / Yes | 1 / 1 |
+| Classical (X25519 + Ed25519) | M2 `CLS_RESP` | `hdr` 6 + `n_R` 16 + `pk_xR` 32 + `σ_R` 64 + `tag_R` 16 | 134 | No / No | 2 / 2 |
+| Classical (X25519 + Ed25519) | M3 `CLS_FIN` | `hdr` 6 + `σ_I` 64 + `tag_I` 16 | 86 | Yes / No | 1 / 2 |
+| **Classical total** | | | **277** | | **4 / 5** |
+| Hybrid (X25519 + ML-KEM-512) | M1 `HYB_INIT` | `hdr` 6 + `id_I` 2 + `offer` 1 + `n_I` 16 + `pk_e` 800 + `pk_xI` 32 + `ct_R` 768 | 1625 | No / No | 17 / 18 |
+| Hybrid (X25519 + ML-KEM-512) | M2 `HYB_RESP` | `hdr` 6 + `n_R` 16 + `ct_e` 768 + `pk_xR` 32 + `ct_I` 768 + `tag_R` 16 | 1606 | No / No | 17 / 18 |
+| Hybrid (X25519 + ML-KEM-512) | M3 `HYB_FIN` | `hdr` 6 + `tag_I` 16 | 22 | Yes / Yes | 1 / 1 |
+| **Hybrid total** | | | **3253** | | **35 / 37** |
+
+Frame budget from Section 2.1 (`scripts/frag_calc.py`, long 8 B MAC addresses, no link-layer
+security, RFC 4944 / RFC 6282): 104 B 6LoWPAN payload per IEEE 802.15.4 frame; compressed
+IPv6 + UDP headers take 6 B (1-hop → **98 B** max single-frame UDP payload) and 31 B
+(multi-hop without SRH → **73 B** max single-frame UDP payload). Including the 6-byte
+`PQF_MODE_RAW` framing header leaves 92 B (1-hop) and 67 B (multi-hop) and yields the same
+classical frame counts (4 / 5) and 36 / 37 frames for hybrid.
+
+- **Classical: PQ-Frag is NOT required.** Although M2 (134 B) on both 1-hop and multi-hop
+  and M3 (86 B) on multi-hop do not fit into a single 802.15.4 frame, every message needs at
+  most 2 6LoWPAN fragments (up to 3 downwards at 5 hops with a 40 B RPL SRH). This stays
+  well below Contiki-NG's stock `QUEUEBUF_CONF_NUM = 8` limit (7 fragments per datagram,
+  Section 2.3) and `UIP_CONF_BUFFER_SIZE = 1280` B. Classical therefore uses standard
+  6LoWPAN fragmentation (`PQF_MODE_RAW`, whole-message retransmission) with stock
+  `QUEUEBUF_CONF_NUM = 8`; selective block recovery would only add feedback overhead.
+- **Hybrid: PQ-Frag IS required.** M1 (1625 B) and M2 (1606 B) exceed both the single-frame
+  budget (17–18 frames each), the stock 7-fragment queue limit, and the 1280 B IPv6 buffer
+  — +32 B per message (+64 B / +2.0 % total) over pure KEM-Auth-512 (3189 B). Under
+  single-frame PQ-Frag chunks (`k = 1`) hybrid takes 37 (1-hop) / 50 (multi-hop) frames vs.
+  37 / 49 for KEM-Auth-512. Hybrid therefore runs on **PQ-Frag (`PQF_MODE_SELECTIVE`, fixed
+  `k = 2`, stock `QUEUEBUF_CONF_NUM = 8`)**, matching system (c) so the comparison isolates
+  the cost of hybridisation.
 
 ---
 
@@ -995,8 +1119,10 @@ admission raises TSCH storm PDR from 38 % to 57 % (significant) and HSR from 39 
 | (c) | KEM-Auth | PQ-Frag (fixed `k`) | Fixed `Le` |
 | (d) | KEM-Auth | PQ-Frag (adaptive `k`) | Adaptive controller |
 
-Reference row: classical ECDHE-P256 + ECDSA-P256 (micro-ecc, shipped with Contiki-NG) on
-the same transport as (a), to quantify the migration cost.
+Reference rows (Phase 4.8b, Section 1.7): classical X25519 + Ed25519 (SIGMA-I over RAW
+6LoWPAN, stock `QUEUEBUF_CONF_NUM = 8`) and hybrid X25519 + ML-KEM-512 (within KEM-Auth
+over PQ-Frag fixed `k`, stock `QUEUEBUF_CONF_NUM = 8`), superseding the earlier unimplemented
+P-256 note.
 
 ### 4.2 Factors
 
